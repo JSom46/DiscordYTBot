@@ -24,7 +24,7 @@ export default class DiscordBot {
 		this.commands = new Collection<string, Command>();
 		this.commandsPath = commandsPath;
 		this.credentials = { token: credentials.token, appId: credentials.appId };
-		this.client = new Client({ intents: [GatewayIntentBits.Guilds] });
+		this.client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates] });
 
 		this.client.on(Events.InteractionCreate, interaction => this.handleInteraction(interaction));
 	}

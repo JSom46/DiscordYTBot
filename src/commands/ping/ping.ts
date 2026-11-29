@@ -1,5 +1,5 @@
 import { ChatInputCommandInteraction, SlashCommandBuilder } from "discord.js";
-import type { Command } from "../types.js";
+import type { Command } from "../../types.js";
 
 const command: Command = {
 	data: new SlashCommandBuilder()

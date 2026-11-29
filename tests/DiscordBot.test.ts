@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import {
 	Client,
 	Events,
+	GatewayIntentBits,
 	REST,
 	Routes,
 	type Interaction,
@@ -64,13 +65,17 @@ describe('DiscordBot', () => {
 	it('registers an InteractionCreate listener on the client upon construction', () => {
 		const onMock = mock.method(Client.prototype, 'on');
 
-		new DiscordBot(credentials);
+		const bot = new DiscordBot(credentials);
 
 		const interactionListeners = onMock.mock.calls.filter(
 			call => call.arguments[0] === Events.InteractionCreate
 		);
 		assert.equal(interactionListeners.length, 1);
 		assert.equal(typeof interactionListeners[0]?.arguments[1], 'function');
+
+		const client = (bot as unknown as { client: Client }).client;
+		assert.equal(client.options.intents.has(GatewayIntentBits.Guilds), true);
+		assert.equal(client.options.intents.has(GatewayIntentBits.GuildVoiceStates), true);
 	});
 
 	it('logs in the client, loads commands from default path (including subdirectories), and deploys them via REST API on start()', async () => {

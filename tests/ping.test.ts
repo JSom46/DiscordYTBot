@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { describe, it, mock } from 'node:test';
 import type { ChatInputCommandInteraction } from 'discord.js';
 
-const { default: pingCommand } = await import('../src/commands/ping.js');
+const { default: pingCommand } = await import('../src/commands/ping/ping.js');
 
 describe('ping command', () => {
 	it('has correct slash command name and description', () => {

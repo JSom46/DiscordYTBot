@@ -1,7 +1,16 @@
-import { ChatInputCommandInteraction, SlashCommandBuilder } from 'discord.js';
+import {
+	ChatInputCommandInteraction,
+	SlashCommandBuilder,
+	type SlashCommandOptionsOnlyBuilder,
+	type SlashCommandSubcommandsOnlyBuilder,
+} from 'discord.js';
 
 export interface Command {
-	data: SlashCommandBuilder;
+	data:
+		| SlashCommandBuilder
+		| SlashCommandOptionsOnlyBuilder
+		| SlashCommandSubcommandsOnlyBuilder
+		| Omit<SlashCommandBuilder, 'addSubcommand' | 'addSubcommandGroup'>;
 	execute: (interaction: ChatInputCommandInteraction) => Promise<void>;
 }
 
