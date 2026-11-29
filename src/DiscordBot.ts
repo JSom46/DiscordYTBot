@@ -89,7 +89,14 @@ export default class DiscordBot {
 			await command.execute(interaction);
 		} catch (error) {
 			console.error(error);
-			await interaction.reply({ content: 'There was an error while executing this command!', ephemeral: true });
+			const errorReply = { content: 'There was an error while executing this command!', ephemeral: true };
+			if (interaction.replied) {
+				await interaction.followUp(errorReply);
+			} else if (interaction.deferred) {
+				await interaction.editReply({ content: errorReply.content });
+			} else {
+				await interaction.reply(errorReply);
+			}
 		}
 	}
 }

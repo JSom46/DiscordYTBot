@@ -17,6 +17,8 @@ WORKDIR /app
 
 ENV NODE_ENV=production
 
+RUN apk add --no-cache ffmpeg
+
 # Install dependencies first for better layer caching
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev

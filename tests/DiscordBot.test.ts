@@ -327,4 +327,53 @@ describe('DiscordBot', () => {
 			{ content: 'There was an error while executing this command!', ephemeral: true },
 		]);
 	});
+
+	it('edits the reply when a deferred command execution throws', async () => {
+		let registeredHandler: ((interaction: Interaction) => Promise<void>) | undefined;
+		mock.method(Client.prototype, 'on', function (this: Client, event: string, listener: (...args: any[]) => any) {
+			if (event === Events.InteractionCreate) {
+				registeredHandler = listener;
+			}
+			return this;
+		});
+		const errorMock = mock.method(console, 'error', () => {});
+
+		registerVirtualModule(
+			'./commands/deferredFailing.ts',
+			'export default { data: { name: "deferredFailing" }, execute: async (interaction) => { await interaction.deferReply(); throw new Error("Video not found"); } };'
+		);
+		mock.method(fs, 'readdir', async () => ['deferredFailing.ts'] as unknown as Awaited<ReturnType<typeof fs.readdir>>);
+		mock.method(Client.prototype, 'login', async () => 'token');
+		mock.method(REST.prototype, 'setToken', function (this: REST) {
+			return this;
+		});
+		mock.method(REST.prototype, 'put', async () => [{}]);
+
+		const bot = new DiscordBot(credentials);
+		await bot.start();
+		assert.ok(registeredHandler);
+
+		const replyMock = mock.fn(async () => ({}));
+		const editReplyMock = mock.fn(async () => ({}));
+		const deferredInteraction = {
+			isChatInputCommand: () => true,
+			commandName: 'deferredFailing',
+			deferred: false,
+			replied: false,
+			deferReply: async () => {
+				deferredInteraction.deferred = true;
+			},
+			reply: replyMock,
+			editReply: editReplyMock,
+		} as unknown as Interaction & { deferred: boolean };
+
+		await registeredHandler(deferredInteraction);
+
+		assert.equal(errorMock.mock.callCount(), 1);
+		assert.equal(replyMock.mock.callCount(), 0);
+		assert.equal(editReplyMock.mock.callCount(), 1);
+		assert.deepEqual(editReplyMock.mock.calls[0]?.arguments, [
+			{ content: 'There was an error while executing this command!' },
+		]);
+	});
 });
