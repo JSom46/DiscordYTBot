@@ -1,5 +1,4 @@
 import {
-	createAudioPlayer,
 	createAudioResource,
 	demuxProbe,
 	joinVoiceChannel,
@@ -7,8 +6,10 @@ import {
 import { chooseFormat, parseVideoId, Quality, Ytdl } from '@distube/ytdl-core';
 import { ChatInputCommandInteraction, SlashCommandBuilder } from 'discord.js';
 import type { Command } from '../../types.js';
+import { GuildPlayerManager } from './GuildPlayerManager.js';
 
 const ytdl = new Ytdl();
+const playerManager = new GuildPlayerManager();
 
 export function isValidYouTubeVideoUrl(input: string): boolean {
 	const trimmed = input.trim();
@@ -75,21 +76,18 @@ const command: Command = {
 		const stream = ytdl.download(info, { format });
 		const { stream: probedStream, type } = await demuxProbe(stream);
 		const resource = createAudioResource(probedStream, { inputType: type });
-		const player = createAudioPlayer();
-
-		player.on('error', error => {
-			console.error('Audio player error:', error);
-		});
 
 		const connection = joinVoiceChannel({
 			channelId: voiceChannel.id,
 			guildId: voiceChannel.guild.id,
 			adapterCreator: voiceChannel.guild.voiceAdapterCreator,
 		});
+		playerManager.trackConnection(voiceChannel.guild.id, voiceChannel.id, connection);
 
-		connection.on('error', error => {
-			console.error('Voice connection error:', error);
-		});
+		const player = playerManager.getOrCreatePlayer(voiceChannel.guild.id, voiceChannel.id, connection);
+
+		// Cancel any pending idle disconnect — a new track is starting
+		playerManager.cancelIdleTimer(voiceChannel.guild.id, voiceChannel.id);
 
 		connection.subscribe(player);
 		player.play(resource);

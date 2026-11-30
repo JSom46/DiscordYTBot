@@ -16,24 +16,80 @@ registerVirtualModule(
 		Arbitrary: 'arbitrary',
 	};
 
-	export const mockPlayer = Object.assign(new EventEmitter(), {
-		play: mock.fn(),
-	});
+	export const AudioPlayerStatus = {
+		Idle: 'idle',
+		Buffering: 'buffering',
+		Playing: 'playing',
+		AutoPaused: 'autopaused',
+		Paused: 'paused',
+	};
 
-	export const mockConnection = Object.assign(new EventEmitter(), {
-		subscribe: mock.fn(() => ({})),
-	});
+	export const VoiceConnectionStatus = {
+		Signalling: 'signalling',
+		Connecting: 'connecting',
+		Ready: 'ready',
+		Disconnected: 'disconnected',
+		Destroyed: 'destroyed',
+	};
 
-	export const createAudioPlayer = mock.fn(() => mockPlayer);
+	export const mockPlayers = [];
+	export const mockConnections = new Map();
+
+	function makePlayer() {
+		return Object.assign(new EventEmitter(), {
+			play: mock.fn(),
+			stop: mock.fn(),
+		});
+	}
+
+	function makeConnection() {
+		const conn = Object.assign(new EventEmitter(), {
+			state: { status: VoiceConnectionStatus.Ready, subscription: undefined },
+			subscribe: mock.fn((player) => {
+				const subscription = { player, connection: conn };
+				conn.state = { ...conn.state, subscription };
+				return subscription;
+			}),
+		});
+		return conn;
+	}
+
+	export const createAudioPlayer = mock.fn(() => {
+		const player = makePlayer();
+		mockPlayers.push(player);
+		return player;
+	});
 	export const createAudioResource = mock.fn((stream, options) => ({ stream, options }));
 	export const demuxProbe = mock.fn(async (stream) => ({ stream, type: StreamType.WebmOpus }));
-	export const joinVoiceChannel = mock.fn(() => mockConnection);`
+	export const joinVoiceChannel = mock.fn(({ guildId }) => {
+		let conn = mockConnections.get(guildId);
+		if (!conn || conn.state.status === VoiceConnectionStatus.Destroyed) {
+			conn = makeConnection();
+			mockConnections.set(guildId, conn);
+		}
+		return conn;
+	});`
 );
+
+interface MockPlayer {
+	play: ReturnType<typeof mock.fn>;
+	stop: ReturnType<typeof mock.fn>;
+	listenerCount: (event: string) => number;
+}
+
+interface MockConnection {
+	state: { status: string; subscription?: { player: MockPlayer } };
+	subscribe: ReturnType<typeof mock.fn>;
+	emit: (event: string, ...args: unknown[]) => boolean;
+	listenerCount: (event: string) => number;
+}
 
 const voice = (await import('@discordjs/voice')) as unknown as {
 	StreamType: { WebmOpus: string; OggOpus: string; Arbitrary: string };
-	mockPlayer: { play: ReturnType<typeof mock.fn> };
-	mockConnection: { subscribe: ReturnType<typeof mock.fn> };
+	AudioPlayerStatus: { Idle: string };
+	VoiceConnectionStatus: { Ready: string; Destroyed: string };
+	mockPlayers: MockPlayer[];
+	mockConnections: Map<string, MockConnection>;
 	createAudioPlayer: ReturnType<typeof mock.fn>;
 	createAudioResource: ReturnType<typeof mock.fn>;
 	demuxProbe: ReturnType<typeof mock.fn>;
@@ -79,8 +135,6 @@ describe('play command', () => {
 		voice.createAudioResource.mock.resetCalls();
 		voice.demuxProbe.mock.resetCalls();
 		voice.joinVoiceChannel.mock.resetCalls();
-		voice.mockPlayer.play.mock.resetCalls();
-		voice.mockConnection.subscribe.mock.resetCalls();
 	});
 
 	afterEach(() => {
@@ -241,7 +295,7 @@ describe('play command', () => {
 		assert.equal(deferReplyMock.mock.callCount(), 1);
 		assert.equal(downloadMock.mock.callCount(), 0);
 		assert.equal(voice.joinVoiceChannel.mock.callCount(), 0);
-		assert.equal(voice.mockPlayer.play.mock.callCount(), 0);
+		assert.equal(voice.createAudioPlayer.mock.callCount(), 0);
 		assert.equal(editReplyMock.mock.callCount(), 0);
 	});
 
@@ -262,10 +316,10 @@ describe('play command', () => {
 			member: {
 				voice: {
 					channel: {
-						id: 'voice-channel-123',
+						id: 'voice-channel-stream',
 						name: 'General',
 						guild: {
-							id: 'guild-456',
+							id: 'guild-stream',
 							voiceAdapterCreator: adapterCreator,
 						},
 					},
@@ -296,25 +350,256 @@ describe('play command', () => {
 		assert.equal(voice.joinVoiceChannel.mock.callCount(), 1);
 		assert.deepEqual(voice.joinVoiceChannel.mock.calls[0]?.arguments, [
 			{
-				channelId: 'voice-channel-123',
-				guildId: 'guild-456',
+				channelId: 'voice-channel-stream',
+				guildId: 'guild-stream',
 				adapterCreator,
 			},
 		]);
 
-		assert.equal(voice.mockConnection.subscribe.mock.callCount(), 1);
-		assert.equal(voice.mockConnection.subscribe.mock.calls[0]?.arguments[0], voice.mockPlayer);
+		const connection = voice.mockConnections.get('guild-stream');
+		assert.ok(connection);
+		const player = voice.mockPlayers.at(-1);
+		assert.ok(player);
 
-		assert.equal(voice.mockPlayer.play.mock.callCount(), 1);
-		assert.equal(
-			voice.mockPlayer.play.mock.calls[0]?.arguments[0],
-			voice.createAudioResource.mock.calls[0]?.result
-		);
+		assert.equal(connection.subscribe.mock.callCount(), 1);
+		assert.equal(connection.subscribe.mock.calls[0]?.arguments[0], player);
+
+		assert.equal(player.play.mock.callCount(), 1);
+		assert.equal(player.play.mock.calls[0]?.arguments[0], voice.createAudioResource.mock.calls[0]?.result);
 
 		assert.equal(editReplyMock.mock.callCount(), 1);
 		assert.deepEqual(editReplyMock.mock.calls[0]?.arguments, [
 			'Now playing **Never Gonna Give You Up** in General.',
 		]);
+	});
+
+	it('reuses the AudioPlayer and connection listeners when invoked multiple times in the same voice channel', async () => {
+		const adapterCreator = () => ({ sendPayload: () => true, destroy: () => {} });
+		const format = makeFormat();
+		const firstInfo = makeVideoInfo([format], 'First Song');
+		const secondInfo = makeVideoInfo([format], 'Second Song');
+
+		let call = 0;
+		mock.method(Ytdl.prototype, 'getInfo', async () => (++call === 1 ? firstInfo : secondInfo));
+		mock.method(Ytdl.prototype, 'download', () => Readable.from([Buffer.from('audio-data')]));
+
+		const makeInteraction = (url: string) =>
+			({
+				options: { getString: mock.fn(() => url) },
+				member: {
+					voice: {
+						channel: {
+							id: 'vc-reuse',
+							name: 'Lounge',
+							guild: {
+								id: 'guild-reuse',
+								voiceAdapterCreator: adapterCreator,
+							},
+						},
+					},
+				},
+				deferReply: mock.fn(async () => ({})),
+				editReply: mock.fn(async () => ({})),
+			}) as unknown as ChatInputCommandInteraction;
+
+		await playCommand.execute(makeInteraction('https://www.youtube.com/watch?v=dQw4w9WgXcQ'));
+		await playCommand.execute(makeInteraction('https://youtu.be/dQw4w9WgXcQ'));
+
+		assert.equal(voice.createAudioPlayer.mock.callCount(), 1);
+		const connection = voice.mockConnections.get('guild-reuse');
+		assert.ok(connection);
+		assert.equal(connection.listenerCount('error'), 1);
+		assert.equal(connection.listenerCount(voice.VoiceConnectionStatus.Destroyed), 1);
+
+		const player = connection.state.subscription?.player;
+		assert.ok(player);
+		assert.equal(player.listenerCount('error'), 1);
+		assert.equal(player.play.mock.callCount(), 2);
+		assert.equal(player.stop.mock.callCount(), 0);
+	});
+
+	it('reuses the same AudioPlayer when the user switches to a different channel in the same guild', async () => {
+		const adapterCreator = () => ({ sendPayload: () => true, destroy: () => {} });
+		const format = makeFormat();
+		mock.method(Ytdl.prototype, 'getInfo', async () => makeVideoInfo([format], 'Channel Song'));
+		mock.method(Ytdl.prototype, 'download', () => Readable.from([Buffer.from('audio-data')]));
+
+		const makeInteraction = (channelId: string, channelName: string) =>
+			({
+				options: { getString: mock.fn(() => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ') },
+				member: {
+					voice: {
+						channel: {
+							id: channelId,
+							name: channelName,
+							guild: {
+								id: 'guild-switch',
+								voiceAdapterCreator: adapterCreator,
+							},
+						},
+					},
+				},
+				deferReply: mock.fn(async () => ({})),
+				editReply: mock.fn(async () => ({})),
+			}) as unknown as ChatInputCommandInteraction;
+
+		await playCommand.execute(makeInteraction('vc-one', 'Room 1'));
+		const firstPlayer = voice.mockConnections.get('guild-switch')?.state.subscription?.player;
+		assert.ok(firstPlayer);
+
+		// Switch to a different channel — same guild → same player, no stop
+		await playCommand.execute(makeInteraction('vc-two', 'Room 2'));
+		const playerAfterSwitch = voice.mockConnections.get('guild-switch')?.state.subscription?.player;
+		assert.ok(playerAfterSwitch);
+
+		assert.equal(voice.createAudioPlayer.mock.callCount(), 1, 'Only one AudioPlayer created per guild');
+		assert.equal(playerAfterSwitch, firstPlayer, 'Same player object reused across channel switch');
+		assert.equal(firstPlayer.stop.mock.callCount(), 0, 'Player is never stopped on a channel switch');
+		assert.equal(firstPlayer.play.mock.callCount(), 2, 'play() called once per /play invocation');
+	});
+
+	it('cleans up guild players when the voice connection is destroyed', async () => {
+		const adapterCreator = () => ({ sendPayload: () => true, destroy: () => {} });
+		const format = makeFormat();
+		mock.method(Ytdl.prototype, 'getInfo', async () => makeVideoInfo([format], 'Cleanup Song'));
+		mock.method(Ytdl.prototype, 'download', () => Readable.from([Buffer.from('audio-data')]));
+
+		const makeInteraction = () =>
+			({
+				options: { getString: mock.fn(() => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ') },
+				member: {
+					voice: {
+						channel: {
+							id: 'vc-cleanup',
+							name: 'Cleanup Room',
+							guild: {
+								id: 'guild-cleanup',
+								voiceAdapterCreator: adapterCreator,
+							},
+						},
+					},
+				},
+				deferReply: mock.fn(async () => ({})),
+				editReply: mock.fn(async () => ({})),
+			}) as unknown as ChatInputCommandInteraction;
+
+		await playCommand.execute(makeInteraction());
+		const connection = voice.mockConnections.get('guild-cleanup');
+		assert.ok(connection);
+		const firstPlayer = connection.state.subscription?.player;
+		assert.ok(firstPlayer);
+
+		connection.state = { status: voice.VoiceConnectionStatus.Destroyed };
+		connection.emit(voice.VoiceConnectionStatus.Destroyed);
+
+		assert.equal(firstPlayer.stop.mock.callCount(), 1);
+		assert.deepEqual(firstPlayer.stop.mock.calls[0]?.arguments, [true]);
+
+		await playCommand.execute(makeInteraction());
+		assert.equal(voice.createAudioPlayer.mock.callCount(), 2);
+	});
+
+	it('destroys the connection after the idle timeout when the player becomes idle', async () => {
+		mock.timers.enable({ apis: ['setTimeout'] });
+
+		const adapterCreator = () => ({ sendPayload: () => true, destroy: () => {} });
+		const format = makeFormat();
+		mock.method(Ytdl.prototype, 'getInfo', async () => makeVideoInfo([format], 'Idle Song'));
+		mock.method(Ytdl.prototype, 'download', () => Readable.from([Buffer.from('audio-data')]));
+
+		const interaction = {
+			options: { getString: mock.fn(() => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ') },
+			member: {
+				voice: {
+					channel: {
+						id: 'vc-idle',
+						name: 'Idle Room',
+						guild: { id: 'guild-idle', voiceAdapterCreator: adapterCreator },
+					},
+				},
+			},
+			deferReply: mock.fn(async () => ({})),
+			editReply: mock.fn(async () => ({})),
+		} as unknown as ChatInputCommandInteraction;
+
+		await playCommand.execute(interaction);
+
+		const connection = voice.mockConnections.get('guild-idle');
+		assert.ok(connection);
+		const destroyMock = mock.fn(() => {
+			connection.state = { status: voice.VoiceConnectionStatus.Destroyed };
+			connection.emit(voice.VoiceConnectionStatus.Destroyed);
+		});
+		(connection as unknown as Record<string, unknown>).destroy = destroyMock;
+
+		// Simulate the player finishing — triggers AudioPlayerStatus.Idle
+		const player = connection.state.subscription?.player as (MockPlayer & NodeJS.EventEmitter);
+		assert.ok(player);
+		player.emit(voice.AudioPlayerStatus.Idle);
+
+		// Connection should NOT be destroyed yet — timeout is still pending
+		assert.equal(destroyMock.mock.callCount(), 0);
+
+		// Advance clock by 5 minutes → idle timer fires
+		mock.timers.tick(5 * 60 * 1000);
+
+		assert.equal(destroyMock.mock.callCount(), 1, 'connection.destroy() called after idle timeout');
+
+		mock.timers.reset();
+	});
+
+	it('cancels the idle timeout when a new track starts playing before the timeout fires', async () => {
+		mock.timers.enable({ apis: ['setTimeout'] });
+
+		const adapterCreator = () => ({ sendPayload: () => true, destroy: () => {} });
+		const format = makeFormat();
+		let callCount = 0;
+		mock.method(Ytdl.prototype, 'getInfo', async () => makeVideoInfo([format], `Song ${++callCount}`));
+		mock.method(Ytdl.prototype, 'download', () => Readable.from([Buffer.from('audio-data')]));
+
+		const makeInteraction = () =>
+			({
+				options: { getString: mock.fn(() => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ') },
+				member: {
+					voice: {
+						channel: {
+							id: 'vc-cancel',
+							name: 'Cancel Room',
+							guild: { id: 'guild-cancel', voiceAdapterCreator: adapterCreator },
+						},
+					},
+				},
+				deferReply: mock.fn(async () => ({})),
+				editReply: mock.fn(async () => ({})),
+			}) as unknown as ChatInputCommandInteraction;
+
+		await playCommand.execute(makeInteraction());
+
+		const connection = voice.mockConnections.get('guild-cancel');
+		assert.ok(connection);
+		const destroyMock = mock.fn(() => {
+			connection.state = { status: voice.VoiceConnectionStatus.Destroyed };
+			connection.emit(voice.VoiceConnectionStatus.Destroyed);
+		});
+		(connection as unknown as Record<string, unknown>).destroy = destroyMock;
+
+		// Player goes idle — idle timer starts
+		const player = connection.state.subscription?.player as (MockPlayer & NodeJS.EventEmitter);
+		assert.ok(player);
+		player.emit(voice.AudioPlayerStatus.Idle);
+
+		// Advance only 2 minutes (timer not yet fired)
+		mock.timers.tick(2 * 60 * 1000);
+		assert.equal(destroyMock.mock.callCount(), 0);
+
+		// New /play command arrives — should cancel the pending timer
+		await playCommand.execute(makeInteraction());
+
+		// Advance past the original 5-minute mark (3 more minutes = 5 total since idle)
+		mock.timers.tick(3 * 60 * 1000);
+		assert.equal(destroyMock.mock.callCount(), 0, 'destroy not called: idle timer was cancelled by new play');
+
+		mock.timers.reset();
 	});
 
 	it('joins the voice channel via guild voiceStates cache when member lacks voice property', async () => {
@@ -365,7 +650,9 @@ describe('play command', () => {
 				adapterCreator,
 			},
 		]);
-		assert.equal(voice.mockPlayer.play.mock.callCount(), 1);
+		const player = voice.mockConnections.get('guild-111')?.state.subscription?.player;
+		assert.ok(player);
+		assert.equal(player.play.mock.callCount(), 1);
 		assert.equal(editReplyMock.mock.callCount(), 1);
 		assert.deepEqual(editReplyMock.mock.calls[0]?.arguments, [
 			'Now playing **Cached Voice Song** in Music.',
