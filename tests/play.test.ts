@@ -418,7 +418,7 @@ describe('play command', () => {
 		assert.equal(player.stop.mock.callCount(), 0);
 	});
 
-	it('reuses the same AudioPlayer when the user switches to a different channel in the same guild', async () => {
+	it('creates a separate AudioPlayer per voice channel in a guild and reuses each channel player', async () => {
 		const adapterCreator = () => ({ sendPayload: () => true, destroy: () => {} });
 		const format = makeFormat();
 		mock.method(Ytdl.prototype, 'getInfo', async () => makeVideoInfo([format], 'Channel Song'));
@@ -447,15 +447,22 @@ describe('play command', () => {
 		const firstPlayer = voice.mockConnections.get('guild-switch')?.state.subscription?.player;
 		assert.ok(firstPlayer);
 
-		// Switch to a different channel — same guild → same player, no stop
+		// Switch to a different channel — same guild → new player for vc-two
 		await playCommand.execute(makeInteraction('vc-two', 'Room 2'));
-		const playerAfterSwitch = voice.mockConnections.get('guild-switch')?.state.subscription?.player;
-		assert.ok(playerAfterSwitch);
+		const secondPlayer = voice.mockConnections.get('guild-switch')?.state.subscription?.player;
+		assert.ok(secondPlayer);
 
-		assert.equal(voice.createAudioPlayer.mock.callCount(), 1, 'Only one AudioPlayer created per guild');
-		assert.equal(playerAfterSwitch, firstPlayer, 'Same player object reused across channel switch');
-		assert.equal(firstPlayer.stop.mock.callCount(), 0, 'Player is never stopped on a channel switch');
-		assert.equal(firstPlayer.play.mock.callCount(), 2, 'play() called once per /play invocation');
+		assert.equal(voice.createAudioPlayer.mock.callCount(), 2, 'One AudioPlayer created per channel in guild');
+		assert.notEqual(secondPlayer, firstPlayer, 'Different channel gets a separate player');
+		assert.equal(firstPlayer.play.mock.callCount(), 1);
+		assert.equal(secondPlayer.play.mock.callCount(), 1);
+
+		// Switch back to vc-one → reuses firstPlayer
+		await playCommand.execute(makeInteraction('vc-one', 'Room 1'));
+		const backToFirstPlayer = voice.mockConnections.get('guild-switch')?.state.subscription?.player;
+		assert.equal(backToFirstPlayer, firstPlayer);
+		assert.equal(voice.createAudioPlayer.mock.callCount(), 2);
+		assert.equal(firstPlayer.play.mock.callCount(), 2);
 	});
 
 	it('cleans up guild players when the voice connection is destroyed', async () => {

@@ -119,6 +119,25 @@ describe('GuildPlayerManager', () => {
 		assert.equal(first, second);
 	});
 
+	it('creates separate AudioPlayers per channel in the same guild and stops all on destroy', () => {
+		const manager = new GuildPlayerManager();
+		const conn = makeConnection();
+		const vcConn = conn as unknown as import('@discordjs/voice').VoiceConnection;
+
+		manager.trackConnection('guild-multi', 'channel-a', vcConn);
+		const playerA = manager.getOrCreatePlayer('guild-multi', 'channel-a', vcConn) as unknown as MockPlayer;
+		const playerB = manager.getOrCreatePlayer('guild-multi', 'channel-b', vcConn) as unknown as MockPlayer;
+
+		assert.equal(voice.createAudioPlayer.mock.callCount(), 2);
+		assert.notEqual(playerA, playerB);
+
+		conn.state = { status: voice.VoiceConnectionStatus.Destroyed };
+		conn.emit(voice.VoiceConnectionStatus.Destroyed);
+
+		assert.equal(playerA.stop.mock.callCount(), 1);
+		assert.equal(playerB.stop.mock.callCount(), 1);
+	});
+
 	it('attaches exactly one error listener to a new player', () => {
 		const manager = new GuildPlayerManager();
 		const conn = makeConnection() as unknown as import('@discordjs/voice').VoiceConnection;
@@ -196,6 +215,60 @@ describe('GuildPlayerManager', () => {
 
 		mock.timers.tick(5 * 60 * 1000);
 		assert.equal(conn.destroy.mock.callCount(), 0, 'not destroyed: timer was cancelled');
+
+		mock.timers.reset();
+	});
+
+	it('only stops and removes the destroyed connection channel when multiple connections exist in a guild', () => {
+		const manager = new GuildPlayerManager();
+		const connA = makeConnection();
+		const connB = makeConnection();
+		const vcConnA = connA as unknown as import('@discordjs/voice').VoiceConnection;
+		const vcConnB = connB as unknown as import('@discordjs/voice').VoiceConnection;
+
+		manager.trackConnection('guild-isolated', 'channel-a', vcConnA);
+		manager.trackConnection('guild-isolated', 'channel-b', vcConnB);
+
+		const playerA = manager.getOrCreatePlayer('guild-isolated', 'channel-a', vcConnA) as unknown as MockPlayer;
+		const playerB = manager.getOrCreatePlayer('guild-isolated', 'channel-b', vcConnB) as unknown as MockPlayer;
+
+		connA.state = { status: voice.VoiceConnectionStatus.Destroyed };
+		connA.emit(voice.VoiceConnectionStatus.Destroyed);
+
+		assert.equal(playerA.stop.mock.callCount(), 1);
+		assert.equal(playerB.stop.mock.callCount(), 0);
+
+		const reusedPlayerB = manager.getOrCreatePlayer('guild-isolated', 'channel-b', vcConnB) as unknown as MockPlayer;
+		assert.equal(reusedPlayerB, playerB);
+
+		const recreatedPlayerA = manager.getOrCreatePlayer('guild-isolated', 'channel-a', vcConnA) as unknown as MockPlayer;
+		assert.notEqual(recreatedPlayerA, playerA);
+	});
+
+	it('tracks idle timers independently per channel within the same guild', () => {
+		mock.timers.enable({ apis: ['setTimeout'] });
+
+		const manager = new GuildPlayerManager();
+		const connA = makeConnection();
+		const connB = makeConnection();
+		const vcConnA = connA as unknown as import('@discordjs/voice').VoiceConnection;
+		const vcConnB = connB as unknown as import('@discordjs/voice').VoiceConnection;
+
+		manager.trackConnection('guild-timers', 'channel-a', vcConnA);
+		manager.trackConnection('guild-timers', 'channel-b', vcConnB);
+
+		const playerA = manager.getOrCreatePlayer('guild-timers', 'channel-a', vcConnA) as unknown as MockPlayer;
+		const playerB = manager.getOrCreatePlayer('guild-timers', 'channel-b', vcConnB) as unknown as MockPlayer;
+
+		playerA.emit(voice.AudioPlayerStatus.Idle);
+		playerB.emit(voice.AudioPlayerStatus.Idle);
+
+		// Cancelling channel-b must not cancel channel-a's timer
+		manager.cancelIdleTimer('guild-timers', 'channel-b');
+
+		mock.timers.tick(5 * 60 * 1000);
+		assert.equal(connA.destroy.mock.callCount(), 1, 'channel-a connection destroyed after idle timeout');
+		assert.equal(connB.destroy.mock.callCount(), 0, 'channel-b connection not destroyed after timer cancellation');
 
 		mock.timers.reset();
 	});

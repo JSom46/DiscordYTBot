@@ -8,42 +8,72 @@ import {
 
 const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 
-export class GuildPlayerManager {
-	private readonly players = new Map<string, AudioPlayer>();
-	private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
-	private readonly trackedConnections = new WeakSet<VoiceConnection>();
+interface ChannelSession {
+	player: AudioPlayer;
+	idleTimer?: ReturnType<typeof setTimeout>;
+}
 
-	private getKey(guildId: string, channelId: string){
+export class GuildPlayerManager {
+	private readonly sessions = new Map<string, ChannelSession>();
+	private readonly trackedConnections = new WeakMap<VoiceConnection, Set<string>>();
+
+	private getKey(guildId: string, channelId: string): string {
 		return `g:${guildId};ch:${channelId}`;
 	}
 
 	private clearIdleTimer(guildId: string, channelId: string): void {
-		const timer = this.idleTimers.get(this.getKey(guildId, channelId));
-
-		if (timer !== undefined) {
-			clearTimeout(timer);
-			this.idleTimers.delete(guildId);
+		const session = this.sessions.get(this.getKey(guildId, channelId));
+		if (session?.idleTimer === undefined) {
+			return;
 		}
+
+		clearTimeout(session.idleTimer);
+		session.idleTimer = undefined;
 	}
 
 	private scheduleIdleDisconnect(guildId: string, channelId: string, connection: VoiceConnection): void {
+		const session = this.sessions.get(this.getKey(guildId, channelId));
+		if (!session) {
+			return;
+		}
+
 		this.clearIdleTimer(guildId, channelId);
 
 		const timer = setTimeout(() => {
-			this.idleTimers.delete(guildId);
+			if (session.idleTimer === timer) {
+				session.idleTimer = undefined;
+			}
 			connection.destroy();
 		}, IDLE_TIMEOUT_MS);
 
 		// Allow Node.js to exit even if the timer is still pending
 		timer.unref?.();
-		this.idleTimers.set(guildId, timer);
+		session.idleTimer = timer;
 	}
 
-	getOrCreatePlayer(guildId: string, channelId: string, connection: VoiceConnection): AudioPlayer {	
-		let player = this.players.get(this.getKey(guildId, channelId));
+	private cleanupChannel(guildId: string, channelId: string): void {
+		const key = this.getKey(guildId, channelId);
+		const session = this.sessions.get(key);
+		if (!session) {
+			return;
+		}
 
-		if (!player) {
-			player = createAudioPlayer();
+		if (session.idleTimer !== undefined) {
+			clearTimeout(session.idleTimer);
+			session.idleTimer = undefined;
+		}
+
+		// Delete before stop() so a synchronous Idle event from stop() won't re-arm the timer.
+		this.sessions.delete(key);
+		session.player.stop(true);
+	}
+
+	getOrCreatePlayer(guildId: string, channelId: string, connection: VoiceConnection): AudioPlayer {
+		const key = this.getKey(guildId, channelId);
+		let session = this.sessions.get(key);
+
+		if (!session) {
+			const player = createAudioPlayer();
 
 			player.on('error', error => {
 				console.error('Audio player error:', error);
@@ -53,32 +83,34 @@ export class GuildPlayerManager {
 				this.scheduleIdleDisconnect(guildId, channelId, connection);
 			});
 
-			this.players.set(this.getKey(guildId, channelId), player);
+			session = { player };
+			this.sessions.set(key, session);
 		}
 
-		return player;
+		this.trackedConnections.get(connection)?.add(channelId);
+
+		return session.player;
 	}
 
 	trackConnection(guildId: string, channelId: string, connection: VoiceConnection): void {
-		if (this.trackedConnections.has(connection)) {
+		const existingChannels = this.trackedConnections.get(connection);
+		if (existingChannels) {
+			existingChannels.add(channelId);
 			return;
 		}
 
-		this.trackedConnections.add(connection);
+		const trackedChannels = new Set<string>([channelId]);
+		this.trackedConnections.set(connection, trackedChannels);
 
 		connection.on('error', error => {
 			console.error('Voice connection error:', error);
 		});
 
 		connection.on(VoiceConnectionStatus.Destroyed, () => {
-			const player = this.players.get(this.getKey(guildId, channelId));
-
-			if (!player) {
-				return;
+			for (const trackedChannelId of trackedChannels) {
+				this.cleanupChannel(guildId, trackedChannelId);
 			}
-
-			player.stop(true);
-			this.players.delete(guildId);
+			trackedChannels.clear();
 		});
 	}
 
