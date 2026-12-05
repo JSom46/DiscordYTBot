@@ -6,10 +6,9 @@ import {
 import { chooseFormat, parseVideoId, Quality, Ytdl } from '@distube/ytdl-core';
 import { ChatInputCommandInteraction, SlashCommandBuilder } from 'discord.js';
 import type { Command } from '../../types.js';
-import { GuildPlayerManager } from './GuildPlayerManager.js';
+import { playerManager } from '../../utils/PlayerManager.js';
 
 const ytdl = new Ytdl();
-const playerManager = new GuildPlayerManager();
 
 export function isValidYouTubeVideoUrl(input: string): boolean {
 	const trimmed = input.trim();
@@ -82,12 +81,12 @@ const command: Command = {
 			guildId: voiceChannel.guild.id,
 			adapterCreator: voiceChannel.guild.voiceAdapterCreator,
 		});
-		playerManager.trackConnection(voiceChannel.guild.id, voiceChannel.id, connection);
+		playerManager.trackConnection(voiceChannel.guild.id, connection);
 
-		const player = playerManager.getOrCreatePlayer(voiceChannel.guild.id, voiceChannel.id, connection);
+		const player = playerManager.getOrCreatePlayer(voiceChannel.guild.id, connection);
 
 		// Cancel any pending idle disconnect — a new track is starting
-		playerManager.cancelIdleTimer(voiceChannel.guild.id, voiceChannel.id);
+		playerManager.cancelIdleTimer(voiceChannel.guild.id);
 
 		connection.subscribe(player);
 		player.play(resource);
