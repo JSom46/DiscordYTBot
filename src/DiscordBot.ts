@@ -24,7 +24,7 @@ export default class DiscordBot {
 		this.commands = new Collection<string, Command>();
 		this.commandsPath = commandsPath;
 		this.credentials = { token: credentials.token, appId: credentials.appId };
-		this.client = new Client({ intents: [GatewayIntentBits.Guilds] });
+		this.client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates] });
 
 		this.client.on(Events.InteractionCreate, interaction => this.handleInteraction(interaction));
 	}
@@ -36,7 +36,7 @@ export default class DiscordBot {
 	}
 
 	private async loadCommands(): Promise<void> {
-		const files = (await fs.readdir(this.commandsPath)).filter(
+		const files = (await fs.readdir(this.commandsPath, { recursive: true })).filter(
 			file => (file.endsWith('.js') || file.endsWith('.ts')) && !file.endsWith('.d.ts')
 		);
 
@@ -89,7 +89,14 @@ export default class DiscordBot {
 			await command.execute(interaction);
 		} catch (error) {
 			console.error(error);
-			await interaction.reply({ content: 'There was an error while executing this command!', ephemeral: true });
+			const errorReply = { content: 'There was an error while executing this command!', ephemeral: true };
+			if (interaction.replied) {
+				await interaction.followUp(errorReply);
+			} else if (interaction.deferred) {
+				await interaction.editReply({ content: errorReply.content });
+			} else {
+				await interaction.reply(errorReply);
+			}
 		}
 	}
 }

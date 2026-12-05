@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import {
 	Client,
 	Events,
+	GatewayIntentBits,
 	REST,
 	Routes,
 	type Interaction,
@@ -64,16 +65,20 @@ describe('DiscordBot', () => {
 	it('registers an InteractionCreate listener on the client upon construction', () => {
 		const onMock = mock.method(Client.prototype, 'on');
 
-		new DiscordBot(credentials);
+		const bot = new DiscordBot(credentials);
 
 		const interactionListeners = onMock.mock.calls.filter(
 			call => call.arguments[0] === Events.InteractionCreate
 		);
 		assert.equal(interactionListeners.length, 1);
 		assert.equal(typeof interactionListeners[0]?.arguments[1], 'function');
+
+		const client = (bot as unknown as { client: Client }).client;
+		assert.equal(client.options.intents.has(GatewayIntentBits.Guilds), true);
+		assert.equal(client.options.intents.has(GatewayIntentBits.GuildVoiceStates), true);
 	});
 
-	it('logs in the client, loads commands from default path, and deploys them via REST API on start()', async () => {
+	it('logs in the client, loads commands from default path (including subdirectories), and deploys them via REST API on start()', async () => {
 		const callOrder: string[] = [];
 
 		registerVirtualModule(
@@ -81,13 +86,13 @@ describe('DiscordBot', () => {
 			'export default { data: { name: "first" }, execute: async () => {} };'
 		);
 		registerVirtualModule(
-			'./commands/second.js',
+			'./commands/music/second.js',
 			'export default { data: { name: "second" }, execute: async () => {} };'
 		);
 
 		const readdirMock = mock.method(fs, 'readdir', async () => {
 			callOrder.push('load');
-			return ['first.ts', 'second.js'] as unknown as Awaited<ReturnType<typeof fs.readdir>>;
+			return ['first.ts', 'music', 'music/second.js'] as unknown as Awaited<ReturnType<typeof fs.readdir>>;
 		});
 		const loginMock = mock.method(Client.prototype, 'login', async (token?: string) => {
 			callOrder.push('login');
@@ -111,6 +116,7 @@ describe('DiscordBot', () => {
 		assert.equal(readdirMock.mock.callCount(), 1);
 		const calledPath = String(readdirMock.mock.calls[0]?.arguments[0]);
 		assert.equal(path.basename(calledPath), 'commands');
+		assert.deepEqual(readdirMock.mock.calls[0]?.arguments[1], { recursive: true });
 
 		assert.equal(setTokenMock.mock.callCount(), 1);
 		assert.deepEqual(setTokenMock.mock.calls[0]?.arguments, ['bot-secret-token']);
@@ -130,7 +136,7 @@ describe('DiscordBot', () => {
 			'export default { execute: async () => {} };'
 		);
 		registerVirtualModule(
-			'./commands/missingExecute.ts',
+			'./commands/sub/missingExecute.ts',
 			'export default { data: { name: "broken" } };'
 		);
 		registerVirtualModule(
@@ -138,15 +144,16 @@ describe('DiscordBot', () => {
 			'export const somethingElse = 42;'
 		);
 		registerVirtualModule(
-			'./commands/validCmd.ts',
+			'./commands/sub/validCmd.ts',
 			'export default { data: { name: "valid" }, execute: async () => {} };'
 		);
 
 		const readdirMock = mock.method(fs, 'readdir', async () => [
 			'missingData.js',
-			'missingExecute.ts',
+			'sub',
+			'sub/missingExecute.ts',
 			'noDefault.js',
-			'validCmd.ts',
+			'sub/validCmd.ts',
 			'types.d.ts',
 			'README.md',
 			'config.json',
@@ -162,11 +169,11 @@ describe('DiscordBot', () => {
 		await bot.start();
 
 		assert.equal(readdirMock.mock.callCount(), 1);
-		assert.deepEqual(readdirMock.mock.calls[0]?.arguments, ['/custom/commands/path']);
+		assert.deepEqual(readdirMock.mock.calls[0]?.arguments, ['/custom/commands/path', { recursive: true }]);
 
 		assert.equal(warnMock.mock.callCount(), 3);
 		assert.deepEqual(warnMock.mock.calls[0]?.arguments, ['missingData.js does not contain valid command']);
-		assert.deepEqual(warnMock.mock.calls[1]?.arguments, ['missingExecute.ts does not contain valid command']);
+		assert.deepEqual(warnMock.mock.calls[1]?.arguments, ['sub/missingExecute.ts does not contain valid command']);
 		assert.deepEqual(warnMock.mock.calls[2]?.arguments, ['noDefault.js does not contain valid command']);
 
 		assert.equal(putMock.mock.callCount(), 1);
@@ -318,6 +325,55 @@ describe('DiscordBot', () => {
 		assert.equal(replyMock.mock.callCount(), 1);
 		assert.deepEqual(replyMock.mock.calls[0]?.arguments, [
 			{ content: 'There was an error while executing this command!', ephemeral: true },
+		]);
+	});
+
+	it('edits the reply when a deferred command execution throws', async () => {
+		let registeredHandler: ((interaction: Interaction) => Promise<void>) | undefined;
+		mock.method(Client.prototype, 'on', function (this: Client, event: string, listener: (...args: any[]) => any) {
+			if (event === Events.InteractionCreate) {
+				registeredHandler = listener;
+			}
+			return this;
+		});
+		const errorMock = mock.method(console, 'error', () => {});
+
+		registerVirtualModule(
+			'./commands/deferredFailing.ts',
+			'export default { data: { name: "deferredFailing" }, execute: async (interaction) => { await interaction.deferReply(); throw new Error("Video not found"); } };'
+		);
+		mock.method(fs, 'readdir', async () => ['deferredFailing.ts'] as unknown as Awaited<ReturnType<typeof fs.readdir>>);
+		mock.method(Client.prototype, 'login', async () => 'token');
+		mock.method(REST.prototype, 'setToken', function (this: REST) {
+			return this;
+		});
+		mock.method(REST.prototype, 'put', async () => [{}]);
+
+		const bot = new DiscordBot(credentials);
+		await bot.start();
+		assert.ok(registeredHandler);
+
+		const replyMock = mock.fn(async () => ({}));
+		const editReplyMock = mock.fn(async () => ({}));
+		const deferredInteraction = {
+			isChatInputCommand: () => true,
+			commandName: 'deferredFailing',
+			deferred: false,
+			replied: false,
+			deferReply: async () => {
+				deferredInteraction.deferred = true;
+			},
+			reply: replyMock,
+			editReply: editReplyMock,
+		} as unknown as Interaction & { deferred: boolean };
+
+		await registeredHandler(deferredInteraction);
+
+		assert.equal(errorMock.mock.callCount(), 1);
+		assert.equal(replyMock.mock.callCount(), 0);
+		assert.equal(editReplyMock.mock.callCount(), 1);
+		assert.deepEqual(editReplyMock.mock.calls[0]?.arguments, [
+			{ content: 'There was an error while executing this command!' },
 		]);
 	});
 });
