@@ -1,100 +1,11 @@
-import { clearVirtualModules, registerVirtualModule } from './setup.ts';
+import { clearVirtualModules } from './setup.ts';
+import { voice, type MockPlayer } from './mocks/voice.ts';
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import { after, afterEach, beforeEach, describe, it, mock } from 'node:test';
 import { Ytdl, YtdlError, YtdlErrorCode, type VideoFormat, type VideoInfo } from '@distube/ytdl-core';
 import { ApplicationCommandOptionType, type ChatInputCommandInteraction } from 'discord.js';
 
-registerVirtualModule(
-	'@discordjs/voice',
-	`import { EventEmitter } from 'node:events';
-	import { mock } from 'node:test';
-
-	export const StreamType = {
-		WebmOpus: 'webm/opus',
-		OggOpus: 'ogg/opus',
-		Arbitrary: 'arbitrary',
-	};
-
-	export const AudioPlayerStatus = {
-		Idle: 'idle',
-		Buffering: 'buffering',
-		Playing: 'playing',
-		AutoPaused: 'autopaused',
-		Paused: 'paused',
-	};
-
-	export const VoiceConnectionStatus = {
-		Signalling: 'signalling',
-		Connecting: 'connecting',
-		Ready: 'ready',
-		Disconnected: 'disconnected',
-		Destroyed: 'destroyed',
-	};
-
-	export const mockPlayers = [];
-	export const mockConnections = new Map();
-
-	function makePlayer() {
-		return Object.assign(new EventEmitter(), {
-			play: mock.fn(),
-			stop: mock.fn(),
-		});
-	}
-
-	function makeConnection() {
-		const conn = Object.assign(new EventEmitter(), {
-			state: { status: VoiceConnectionStatus.Ready, subscription: undefined },
-			subscribe: mock.fn((player) => {
-				const subscription = { player, connection: conn };
-				conn.state = { ...conn.state, subscription };
-				return subscription;
-			}),
-		});
-		return conn;
-	}
-
-	export const createAudioPlayer = mock.fn(() => {
-		const player = makePlayer();
-		mockPlayers.push(player);
-		return player;
-	});
-	export const createAudioResource = mock.fn((stream, options) => ({ stream, options }));
-	export const demuxProbe = mock.fn(async (stream) => ({ stream, type: StreamType.WebmOpus }));
-	export const joinVoiceChannel = mock.fn(({ guildId }) => {
-		let conn = mockConnections.get(guildId);
-		if (!conn || conn.state.status === VoiceConnectionStatus.Destroyed) {
-			conn = makeConnection();
-			mockConnections.set(guildId, conn);
-		}
-		return conn;
-	});`
-);
-
-interface MockPlayer {
-	play: ReturnType<typeof mock.fn>;
-	stop: ReturnType<typeof mock.fn>;
-	listenerCount: (event: string) => number;
-}
-
-interface MockConnection {
-	state: { status: string; subscription?: { player: MockPlayer } };
-	subscribe: ReturnType<typeof mock.fn>;
-	emit: (event: string, ...args: unknown[]) => boolean;
-	listenerCount: (event: string) => number;
-}
-
-const voice = (await import('@discordjs/voice')) as unknown as {
-	StreamType: { WebmOpus: string; OggOpus: string; Arbitrary: string };
-	AudioPlayerStatus: { Idle: string };
-	VoiceConnectionStatus: { Ready: string; Destroyed: string };
-	mockPlayers: MockPlayer[];
-	mockConnections: Map<string, MockConnection>;
-	createAudioPlayer: ReturnType<typeof mock.fn>;
-	createAudioResource: ReturnType<typeof mock.fn>;
-	demuxProbe: ReturnType<typeof mock.fn>;
-	joinVoiceChannel: ReturnType<typeof mock.fn>;
-};
 const { default: playCommand, isValidYouTubeVideoUrl } = await import('../src/commands/play/play.js');
 
 function makeFormat(overrides: Partial<VideoFormat> = {}): VideoFormat {
@@ -138,6 +49,7 @@ describe('play command', () => {
 	});
 
 	afterEach(() => {
+		mock.timers.reset();
 		mock.restoreAll();
 	});
 
@@ -418,7 +330,7 @@ describe('play command', () => {
 		assert.equal(player.stop.mock.callCount(), 0);
 	});
 
-	it('creates a separate AudioPlayer per voice channel in a guild and reuses each channel player', async () => {
+	it('reuses the same AudioPlayer when the user switches to a different channel in the same guild', async () => {
 		const adapterCreator = () => ({ sendPayload: () => true, destroy: () => {} });
 		const format = makeFormat();
 		mock.method(Ytdl.prototype, 'getInfo', async () => makeVideoInfo([format], 'Channel Song'));
@@ -447,22 +359,15 @@ describe('play command', () => {
 		const firstPlayer = voice.mockConnections.get('guild-switch')?.state.subscription?.player;
 		assert.ok(firstPlayer);
 
-		// Switch to a different channel — same guild → new player for vc-two
+		// Switch to a different channel — same guild → same player, no stop
 		await playCommand.execute(makeInteraction('vc-two', 'Room 2'));
-		const secondPlayer = voice.mockConnections.get('guild-switch')?.state.subscription?.player;
-		assert.ok(secondPlayer);
+		const playerAfterSwitch = voice.mockConnections.get('guild-switch')?.state.subscription?.player;
+		assert.ok(playerAfterSwitch);
 
-		assert.equal(voice.createAudioPlayer.mock.callCount(), 2, 'One AudioPlayer created per channel in guild');
-		assert.notEqual(secondPlayer, firstPlayer, 'Different channel gets a separate player');
-		assert.equal(firstPlayer.play.mock.callCount(), 1);
-		assert.equal(secondPlayer.play.mock.callCount(), 1);
-
-		// Switch back to vc-one → reuses firstPlayer
-		await playCommand.execute(makeInteraction('vc-one', 'Room 1'));
-		const backToFirstPlayer = voice.mockConnections.get('guild-switch')?.state.subscription?.player;
-		assert.equal(backToFirstPlayer, firstPlayer);
-		assert.equal(voice.createAudioPlayer.mock.callCount(), 2);
-		assert.equal(firstPlayer.play.mock.callCount(), 2);
+		assert.equal(voice.createAudioPlayer.mock.callCount(), 1, 'Only one AudioPlayer created per guild');
+		assert.equal(playerAfterSwitch, firstPlayer, 'Same player object reused across channel switch');
+		assert.equal(firstPlayer.stop.mock.callCount(), 0, 'Player is never stopped on a channel switch');
+		assert.equal(firstPlayer.play.mock.callCount(), 2, 'play() called once per /play invocation');
 	});
 
 	it('cleans up guild players when the voice connection is destroyed', async () => {
