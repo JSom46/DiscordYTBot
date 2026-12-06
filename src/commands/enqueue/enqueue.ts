@@ -4,9 +4,7 @@ import type { Command } from '../../types.js';
 import { playerManager } from '../../utils/PlayerManager.js';
 import {
 	createAudioResourceFromInfo,
-	getVoiceChannel,
-	resolveVideoInfo,
-	validateVideoOptions,
+	prepareVideoCommand,
 } from '../../utils/youtube.js';
 
 const command: Command = {
@@ -24,24 +22,12 @@ const command: Command = {
 				.setDescription('The YouTube video title to search for')
 		),
 	async execute(interaction: ChatInputCommandInteraction) {
-		const options = validateVideoOptions(interaction);
-
-		const voiceChannel = getVoiceChannel(interaction);
-		if (!voiceChannel) {
-			await interaction.reply({
-				content: 'You must be in a voice channel to use this command.',
-				ephemeral: true,
-			});
+		const prepared = await prepareVideoCommand(interaction);
+		if (!prepared) {
 			return;
 		}
 
-		await interaction.deferReply();
-
-		const resolved = await resolveVideoInfo(options);
-		if (!resolved) {
-			throw new Error('Failed to find the video.');
-		}
-
+		const { voiceChannel, video } = prepared;
 		const guildId = voiceChannel.guild.id;
 		let connection = getVoiceConnection(guildId);
 		if (!connection || connection.state.status === VoiceConnectionStatus.Destroyed || !playerManager.isPlaying(guildId)) {
@@ -56,20 +42,20 @@ const command: Command = {
 		}
 
 		const result = await playerManager.enqueue(guildId, connection, {
-			title: resolved.info.videoDetails.title,
-			url: resolved.url,
-			createResource: () => createAudioResourceFromInfo(resolved.info),
+			title: video.info.videoDetails.title,
+			url: video.url,
+			createResource: () => createAudioResourceFromInfo(video.info),
 		});
 
 		if (result.startedPlaying) {
 			await interaction.editReply(
-				`Enqueued **${resolved.info.videoDetails.title}** and started playing in ${voiceChannel.name}.`
+				`Enqueued **${video.info.videoDetails.title}** and started playing in ${voiceChannel.name}.`
 			);
 			return;
 		}
 
 		await interaction.editReply(
-			`Enqueued **${resolved.info.videoDetails.title}** at position #${result.position} in the queue.`
+			`Enqueued **${video.info.videoDetails.title}** at position #${result.position} in the queue.`
 		);
 	},
 };

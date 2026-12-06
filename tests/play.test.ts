@@ -109,10 +109,11 @@ describe('play command', () => {
 		});
 	});
 
-	it('throws an error when neither url nor title is provided', async () => {
+	it('replies with an ephemeral validation message when neither url nor title is provided', async () => {
 		const getInfoMock = mock.method(Ytdl.prototype, 'getInfo');
 		const searchMock = mock.method(Ytdl.prototype, 'search');
 		const deferReplyMock = mock.fn(async () => ({}));
+		const replyMock = mock.fn(async () => ({}));
 
 		const interaction = {
 			options: makeOptions({}),
@@ -126,26 +127,29 @@ describe('play command', () => {
 				},
 			},
 			deferReply: deferReplyMock,
+			reply: replyMock,
 		} as unknown as ChatInputCommandInteraction;
 
-		await assert.rejects(
-			() => playCommand.execute(interaction),
-			{
-				name: 'Error',
-				message: 'You must provide either url or title of the video.',
-			}
-		);
+		await playCommand.execute(interaction);
 
 		assert.equal(getInfoMock.mock.callCount(), 0);
 		assert.equal(searchMock.mock.callCount(), 0);
 		assert.equal(deferReplyMock.mock.callCount(), 0);
 		assert.equal(voice.joinVoiceChannel.mock.callCount(), 0);
+		assert.equal(replyMock.mock.callCount(), 1);
+		assert.deepEqual(replyMock.mock.calls[0]?.arguments, [
+			{
+				content: 'You must provide either url or title of the video.',
+				ephemeral: true,
+			},
+		]);
 	});
 
-	it('throws an error when both url and title are provided', async () => {
+	it('replies with an ephemeral validation message when both url and title are provided', async () => {
 		const getInfoMock = mock.method(Ytdl.prototype, 'getInfo');
 		const searchMock = mock.method(Ytdl.prototype, 'search');
 		const deferReplyMock = mock.fn(async () => ({}));
+		const replyMock = mock.fn(async () => ({}));
 
 		const interaction = {
 			options: makeOptions({
@@ -162,23 +166,25 @@ describe('play command', () => {
 				},
 			},
 			deferReply: deferReplyMock,
+			reply: replyMock,
 		} as unknown as ChatInputCommandInteraction;
 
-		await assert.rejects(
-			() => playCommand.execute(interaction),
-			{
-				name: 'Error',
-				message: 'You must provide either url or title of the video.',
-			}
-		);
+		await playCommand.execute(interaction);
 
 		assert.equal(getInfoMock.mock.callCount(), 0);
 		assert.equal(searchMock.mock.callCount(), 0);
 		assert.equal(deferReplyMock.mock.callCount(), 0);
 		assert.equal(voice.joinVoiceChannel.mock.callCount(), 0);
+		assert.equal(replyMock.mock.callCount(), 1);
+		assert.deepEqual(replyMock.mock.calls[0]?.arguments, [
+			{
+				content: 'You must provide either url or title of the video.',
+				ephemeral: true,
+			},
+		]);
 	});
 
-	it('throws an error when the provided url is not a valid YouTube video URL', async () => {
+	it('replies with an ephemeral validation message when the provided url is not a valid YouTube video URL', async () => {
 		const getInfoMock = mock.method(Ytdl.prototype, 'getInfo');
 		const deferReplyMock = mock.fn(async () => ({}));
 		const replyMock = mock.fn(async () => ({}));
@@ -198,17 +204,18 @@ describe('play command', () => {
 			reply: replyMock,
 		} as unknown as ChatInputCommandInteraction;
 
-		await assert.rejects(
-			() => playCommand.execute(interaction),
-			{
-				name: 'Error',
-				message: 'Invalid YouTube video URL.',
-			}
-		);
+		await playCommand.execute(interaction);
 
 		assert.equal(getInfoMock.mock.callCount(), 0);
 		assert.equal(deferReplyMock.mock.callCount(), 0);
 		assert.equal(voice.joinVoiceChannel.mock.callCount(), 0);
+		assert.equal(replyMock.mock.callCount(), 1);
+		assert.deepEqual(replyMock.mock.calls[0]?.arguments, [
+			{
+				content: 'Invalid YouTube video URL.',
+				ephemeral: true,
+			},
+		]);
 	});
 
 	it('displays an ephemeral error and does not fetch or join when the user is not in a voice channel', async () => {
@@ -259,7 +266,7 @@ describe('play command', () => {
 		]);
 	});
 
-	it('throws an error and does not join voice when the YouTube video does not exist', async () => {
+	it('replies with a meaningful message and does not join voice when the YouTube video does not exist', async () => {
 		mock.method(Ytdl.prototype, 'getInfo', async () => {
 			throw new YtdlError(YtdlErrorCode.NOT_FOUND, 'Video unavailable');
 		});
@@ -282,19 +289,16 @@ describe('play command', () => {
 			editReply: editReplyMock,
 		} as unknown as ChatInputCommandInteraction;
 
-		await assert.rejects(
-			() => playCommand.execute(interaction),
-			{
-				name: 'YtdlError',
-				message: 'Video unavailable',
-			}
-		);
+		await playCommand.execute(interaction);
 
 		assert.equal(deferReplyMock.mock.callCount(), 1);
 		assert.equal(downloadMock.mock.callCount(), 0);
 		assert.equal(voice.joinVoiceChannel.mock.callCount(), 0);
 		assert.equal(voice.createAudioPlayer.mock.callCount(), 0);
-		assert.equal(editReplyMock.mock.callCount(), 0);
+		assert.equal(editReplyMock.mock.callCount(), 1);
+		assert.deepEqual(editReplyMock.mock.calls[0]?.arguments, [
+			'Video not found or unavailable.',
+		]);
 	});
 
 	it('streams YouTube audio to the user voice channel when the video exists', async () => {
@@ -422,7 +426,7 @@ describe('play command', () => {
 		]);
 	});
 
-	it('throws an error and does not join voice when searching by title returns no results', async () => {
+	it('replies with a meaningful message and does not join voice when searching by title returns no results', async () => {
 		const searchMock = mock.method(Ytdl.prototype, 'search', async () => []);
 		const getInfoMock = mock.method(Ytdl.prototype, 'getInfo');
 		const deferReplyMock = mock.fn(async () => ({}));
@@ -443,19 +447,79 @@ describe('play command', () => {
 			editReply: editReplyMock,
 		} as unknown as ChatInputCommandInteraction;
 
-		await assert.rejects(
-			() => playCommand.execute(interaction),
-			{
-				name: 'Error',
-				message: 'Failed to find the video.',
-			}
-		);
+		await playCommand.execute(interaction);
 
 		assert.equal(deferReplyMock.mock.callCount(), 1);
 		assert.equal(searchMock.mock.callCount(), 1);
 		assert.equal(getInfoMock.mock.callCount(), 0);
 		assert.equal(voice.joinVoiceChannel.mock.callCount(), 0);
-		assert.equal(editReplyMock.mock.callCount(), 0);
+		assert.equal(editReplyMock.mock.callCount(), 1);
+		assert.deepEqual(editReplyMock.mock.calls[0]?.arguments, [
+			'Failed to find the video.',
+		]);
+	});
+
+	it('replies with a meaningful message when searching by title throws an error', async () => {
+		mock.method(console, 'error', () => {});
+		mock.method(Ytdl.prototype, 'search', async () => {
+			throw new Error('Network error');
+		});
+		const deferReplyMock = mock.fn(async () => ({}));
+		const editReplyMock = mock.fn(async () => ({}));
+
+		const interaction = {
+			options: makeOptions({ title: 'Some Song' }),
+			member: {
+				voice: {
+					channel: {
+						id: 'voice-channel-search-err',
+						name: 'General',
+						guild: { id: 'guild-search-err', voiceAdapterCreator: () => ({}) },
+					},
+				},
+			},
+			deferReply: deferReplyMock,
+			editReply: editReplyMock,
+		} as unknown as ChatInputCommandInteraction;
+
+		await playCommand.execute(interaction);
+
+		assert.equal(deferReplyMock.mock.callCount(), 1);
+		assert.equal(voice.joinVoiceChannel.mock.callCount(), 0);
+		assert.equal(editReplyMock.mock.callCount(), 1);
+		assert.deepEqual(editReplyMock.mock.calls[0]?.arguments, [
+			'Failed to search for the video.',
+		]);
+	});
+
+	it('replies with a specific meaningful message when video is private', async () => {
+		mock.method(Ytdl.prototype, 'getInfo', async () => {
+			throw new YtdlError(YtdlErrorCode.PRIVATE, 'Private video');
+		});
+		const deferReplyMock = mock.fn(async () => ({}));
+		const editReplyMock = mock.fn(async () => ({}));
+
+		const interaction = {
+			options: makeOptions({ url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }),
+			member: {
+				voice: {
+					channel: {
+						id: 'voice-channel-private',
+						name: 'General',
+						guild: { id: 'guild-private', voiceAdapterCreator: () => ({}) },
+					},
+				},
+			},
+			deferReply: deferReplyMock,
+			editReply: editReplyMock,
+		} as unknown as ChatInputCommandInteraction;
+
+		await playCommand.execute(interaction);
+
+		assert.equal(voice.joinVoiceChannel.mock.callCount(), 0);
+		assert.deepEqual(editReplyMock.mock.calls[0]?.arguments, [
+			'This video is private and cannot be played.',
+		]);
 	});
 
 	it('reuses the AudioPlayer and connection listeners when invoked multiple times in the same voice channel', async () => {

@@ -117,48 +117,54 @@ describe('enqueue command', () => {
 		assert.ok(!titleOption?.required);
 	});
 
-	it('throws an error when neither url nor title is provided', async () => {
+	it('replies with an ephemeral validation message when neither url nor title is provided', async () => {
 		const interaction = makeVoiceInteraction('guild-enqueue-neither', {});
 
-		await assert.rejects(
-			() => enqueueCommand.execute(interaction),
-			{
-				name: 'Error',
-				message: 'You must provide either url or title of the video.',
-			}
-		);
+		await enqueueCommand.execute(interaction);
+
 		assert.equal(interaction.deferReply.mock.callCount(), 0);
+		assert.equal(interaction.reply.mock.callCount(), 1);
+		assert.deepEqual(interaction.reply.mock.calls[0]?.arguments, [
+			{
+				content: 'You must provide either url or title of the video.',
+				ephemeral: true,
+			},
+		]);
 	});
 
-	it('throws an error when both url and title are provided', async () => {
+	it('replies with an ephemeral validation message when both url and title are provided', async () => {
 		const interaction = makeVoiceInteraction('guild-enqueue-both', {
 			url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
 			title: 'Song',
 		});
 
-		await assert.rejects(
-			() => enqueueCommand.execute(interaction),
-			{
-				name: 'Error',
-				message: 'You must provide either url or title of the video.',
-			}
-		);
+		await enqueueCommand.execute(interaction);
+
 		assert.equal(interaction.deferReply.mock.callCount(), 0);
+		assert.equal(interaction.reply.mock.callCount(), 1);
+		assert.deepEqual(interaction.reply.mock.calls[0]?.arguments, [
+			{
+				content: 'You must provide either url or title of the video.',
+				ephemeral: true,
+			},
+		]);
 	});
 
-	it('throws an error when url is not a valid YouTube video URL', async () => {
+	it('replies with an ephemeral validation message when url is not a valid YouTube video URL', async () => {
 		const interaction = makeVoiceInteraction('guild-enqueue-invalid-url', {
 			url: 'https://example.com/not-youtube',
 		});
 
-		await assert.rejects(
-			() => enqueueCommand.execute(interaction),
-			{
-				name: 'Error',
-				message: 'Invalid YouTube video URL.',
-			}
-		);
+		await enqueueCommand.execute(interaction);
+
 		assert.equal(interaction.deferReply.mock.callCount(), 0);
+		assert.equal(interaction.reply.mock.callCount(), 1);
+		assert.deepEqual(interaction.reply.mock.calls[0]?.arguments, [
+			{
+				content: 'Invalid YouTube video URL.',
+				ephemeral: true,
+			},
+		]);
 	});
 
 	it('replies with an ephemeral error when the user is not in a voice channel', async () => {
@@ -182,7 +188,7 @@ describe('enqueue command', () => {
 		]);
 	});
 
-	it('throws an error and does not join voice when video is not found', async () => {
+	it('replies with a meaningful message and does not join voice when video is not found', async () => {
 		mock.method(Ytdl.prototype, 'getInfo', async () => {
 			throw new YtdlError(YtdlErrorCode.NOT_FOUND, 'Video unavailable');
 		});
@@ -190,32 +196,30 @@ describe('enqueue command', () => {
 			url: 'https://www.youtube.com/watch?v=00000000000',
 		});
 
-		await assert.rejects(
-			() => enqueueCommand.execute(interaction),
-			{
-				name: 'YtdlError',
-				message: 'Video unavailable',
-			}
-		);
+		await enqueueCommand.execute(interaction);
 
 		assert.equal(interaction.deferReply.mock.callCount(), 1);
 		assert.equal(voice.joinVoiceChannel.mock.callCount(), 0);
+		assert.equal(interaction.editReply.mock.callCount(), 1);
+		assert.deepEqual(interaction.editReply.mock.calls[0]?.arguments, [
+			'Video not found or unavailable.',
+		]);
 	});
 
-	it('throws an error when searching by title returns no results', async () => {
+	it('replies with a meaningful message when searching by title returns no results', async () => {
 		mock.method(Ytdl.prototype, 'search', async () => []);
 		const interaction = makeVoiceInteraction('guild-enqueue-no-search', {
 			title: 'Missing Song',
 		});
 
-		await assert.rejects(
-			() => enqueueCommand.execute(interaction),
-			{
-				name: 'Error',
-				message: 'Failed to find the video.',
-			}
-		);
+		await enqueueCommand.execute(interaction);
+
+		assert.equal(interaction.deferReply.mock.callCount(), 1);
 		assert.equal(voice.joinVoiceChannel.mock.callCount(), 0);
+		assert.equal(interaction.editReply.mock.callCount(), 1);
+		assert.deepEqual(interaction.editReply.mock.calls[0]?.arguments, [
+			'Failed to find the video.',
+		]);
 	});
 
 	it('starts playing immediately when queue is empty and adds subsequent videos to the end of the queue', async () => {

@@ -4,10 +4,8 @@ import type { Command } from '../../types.js';
 import { playerManager } from '../../utils/PlayerManager.js';
 import {
 	createAudioResourceFromInfo,
-	getVoiceChannel,
 	isValidYouTubeVideoUrl,
-	resolveVideoInfo,
-	validateVideoOptions,
+	prepareVideoCommand,
 } from '../../utils/youtube.js';
 
 export { isValidYouTubeVideoUrl };
@@ -27,25 +25,13 @@ const command: Command = {
 				.setDescription('The YouTube video title to search for')
 		),
 	async execute(interaction: ChatInputCommandInteraction) {
-		const options = validateVideoOptions(interaction);
-
-		const voiceChannel = getVoiceChannel(interaction);
-		if (!voiceChannel) {
-			await interaction.reply({
-				content: 'You must be in a voice channel to use this command.',
-				ephemeral: true,
-			});
+		const prepared = await prepareVideoCommand(interaction);
+		if (!prepared) {
 			return;
 		}
 
-		await interaction.deferReply();
-
-		const resolved = await resolveVideoInfo(options);
-		if (!resolved) {
-			throw new Error('Failed to find the video.');
-		}
-
-		const resource = await createAudioResourceFromInfo(resolved.info);
+		const { voiceChannel, video } = prepared;
+		const resource = await createAudioResourceFromInfo(video.info);
 
 		const connection = joinVoiceChannel({
 			channelId: voiceChannel.id,
@@ -61,14 +47,14 @@ const command: Command = {
 			voiceChannel.guild.id,
 			connection,
 			{
-				title: resolved.info.videoDetails.title,
-				url: resolved.url,
-				createResource: () => createAudioResourceFromInfo(resolved.info),
+				title: video.info.videoDetails.title,
+				url: video.url,
+				createResource: () => createAudioResourceFromInfo(video.info),
 			},
 			resource
 		);
 
-		await interaction.editReply(`Now playing **${resolved.info.videoDetails.title}** in ${voiceChannel.name}.`);
+		await interaction.editReply(`Now playing **${video.info.videoDetails.title}** in ${voiceChannel.name}.`);
 	},
 };
 
