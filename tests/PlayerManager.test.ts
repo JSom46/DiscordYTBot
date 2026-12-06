@@ -200,4 +200,129 @@ describe('PlayerManager', () => {
 
 		mock.timers.reset();
 	});
+
+	it('enqueues songs to the end, starts playing immediately when idle, and advances on Idle', async () => {
+		const manager = new PlayerManager();
+		const conn = makeConnection() as unknown as import('@discordjs/voice').VoiceConnection;
+		const player = manager.getOrCreatePlayer('guild-queue', conn) as unknown as MockPlayer;
+
+		const res1 = { id: 'res-1' } as unknown as import('@discordjs/voice').AudioResource;
+		const res2 = { id: 'res-2' } as unknown as import('@discordjs/voice').AudioResource;
+		const res3 = { id: 'res-3' } as unknown as import('@discordjs/voice').AudioResource;
+
+		const r1 = await manager.enqueue('guild-queue', conn, {
+			title: 'Song 1',
+			url: 'https://youtube.com/watch?v=1',
+			createResource: async () => res1,
+		});
+		assert.deepEqual(r1, { position: 1, startedPlaying: true });
+		assert.equal(manager.isPlaying('guild-queue'), true);
+		assert.equal(player.play.mock.callCount(), 1);
+		assert.equal(player.play.mock.calls[0]?.arguments[0], res1);
+
+		const r2 = await manager.enqueue('guild-queue', conn, {
+			title: 'Song 2',
+			url: 'https://youtube.com/watch?v=2',
+			createResource: async () => res2,
+		});
+		const r3 = await manager.enqueue('guild-queue', conn, {
+			title: 'Song 3',
+			url: 'https://youtube.com/watch?v=3',
+			createResource: async () => res3,
+		});
+
+		assert.deepEqual(r2, { position: 2, startedPlaying: false });
+		assert.deepEqual(r3, { position: 3, startedPlaying: false });
+		assert.equal(player.play.mock.callCount(), 1);
+		assert.deepEqual(manager.getQueue('guild-queue').map(i => i.title), ['Song 1', 'Song 2', 'Song 3']);
+
+		// Song 1 finishes -> removed from queue, Song 2 plays
+		player.emit(voice.AudioPlayerStatus.Idle);
+		await new Promise(resolve => setImmediate(resolve));
+
+		assert.equal(player.play.mock.callCount(), 2);
+		assert.equal(player.play.mock.calls[1]?.arguments[0], res2);
+		assert.deepEqual(manager.getQueue('guild-queue').map(i => i.title), ['Song 2', 'Song 3']);
+
+		// Song 2 finishes -> removed from queue, Song 3 plays
+		player.emit(voice.AudioPlayerStatus.Idle);
+		await new Promise(resolve => setImmediate(resolve));
+
+		assert.equal(player.play.mock.callCount(), 3);
+		assert.equal(player.play.mock.calls[2]?.arguments[0], res3);
+		assert.deepEqual(manager.getQueue('guild-queue').map(i => i.title), ['Song 3']);
+
+		// Song 3 finishes -> removed from queue, queue is empty
+		player.emit(voice.AudioPlayerStatus.Idle);
+		assert.equal(manager.isPlaying('guild-queue'), false);
+		assert.deepEqual(manager.getQueue('guild-queue'), []);
+	});
+
+	it('skips the current song, removes it from queue, and plays the next song without double-skipping on synchronous Idle', async () => {
+		const manager = new PlayerManager();
+		const conn = makeConnection() as unknown as import('@discordjs/voice').VoiceConnection;
+		const player = manager.getOrCreatePlayer('guild-skip', conn) as unknown as MockPlayer;
+
+		// Simulate real @discordjs/voice behavior where stop(true) emits Idle synchronously
+		player.stop = mock.fn(() => {
+			player.emit(voice.AudioPlayerStatus.Idle);
+		});
+
+		const res1 = { id: 'res-1' } as unknown as import('@discordjs/voice').AudioResource;
+		const res2 = { id: 'res-2' } as unknown as import('@discordjs/voice').AudioResource;
+		const res3 = { id: 'res-3' } as unknown as import('@discordjs/voice').AudioResource;
+
+		await manager.enqueue('guild-skip', conn, { title: 'Song 1', url: 'u1', createResource: async () => res1 });
+		await manager.enqueue('guild-skip', conn, { title: 'Song 2', url: 'u2', createResource: async () => res2 });
+		await manager.enqueue('guild-skip', conn, { title: 'Song 3', url: 'u3', createResource: async () => res3 });
+
+		const skipResult = await manager.skip('guild-skip');
+		assert.equal(skipResult?.skipped.title, 'Song 1');
+		assert.equal(skipResult?.current?.title, 'Song 2');
+		assert.equal(player.stop.mock.callCount(), 1);
+		assert.deepEqual(player.stop.mock.calls[0]?.arguments, [true]);
+		assert.equal(player.play.mock.callCount(), 2);
+		assert.equal(player.play.mock.calls[1]?.arguments[0], res2);
+		assert.deepEqual(manager.getQueue('guild-skip').map(i => i.title), ['Song 2', 'Song 3']);
+
+		// Skip Song 2 -> Song 3 plays
+		const skipResult2 = await manager.skip('guild-skip');
+		assert.equal(skipResult2?.skipped.title, 'Song 2');
+		assert.equal(skipResult2?.current?.title, 'Song 3');
+		assert.deepEqual(manager.getQueue('guild-skip').map(i => i.title), ['Song 3']);
+
+		// Skip Song 3 -> queue becomes empty
+		const skipResult3 = await manager.skip('guild-skip');
+		assert.equal(skipResult3?.skipped.title, 'Song 3');
+		assert.equal(skipResult3?.current, undefined);
+		assert.equal(manager.isPlaying('guild-skip'), false);
+		assert.deepEqual(manager.getQueue('guild-skip'), []);
+	});
+
+	it('skips broken queued tracks and continues to the next valid track', async () => {
+		mock.method(console, 'error', () => {});
+		const manager = new PlayerManager();
+		const conn = makeConnection() as unknown as import('@discordjs/voice').VoiceConnection;
+		const player = manager.getOrCreatePlayer('guild-err-next', conn) as unknown as MockPlayer;
+
+		const res1 = { id: 'res-1' } as unknown as import('@discordjs/voice').AudioResource;
+		const res3 = { id: 'res-3' } as unknown as import('@discordjs/voice').AudioResource;
+
+		await manager.enqueue('guild-err-next', conn, { title: 'Song 1', url: 'u1', createResource: async () => res1 });
+		await manager.enqueue('guild-err-next', conn, {
+			title: 'Broken Song 2',
+			url: 'u2',
+			createResource: async () => {
+				throw new Error('Stream unavailable');
+			},
+		});
+		await manager.enqueue('guild-err-next', conn, { title: 'Song 3', url: 'u3', createResource: async () => res3 });
+
+		const skipResult = await manager.skip('guild-err-next');
+		assert.equal(skipResult?.skipped.title, 'Song 1');
+		assert.equal(skipResult?.current?.title, 'Song 3');
+		assert.equal(player.play.mock.callCount(), 2);
+		assert.equal(player.play.mock.calls[1]?.arguments[0], res3);
+		assert.deepEqual(manager.getQueue('guild-err-next').map(i => i.title), ['Song 3']);
+	});
 });

@@ -54,6 +54,8 @@ export default class DiscordBot {
 			console.log(`${file} command loaded successfully`);
 			this.commands.set(command.data.name, command);
 		}
+
+		console.log(`loaded ${this.commands.size} commands successfully`);
 	}
 
 	private async deployCommands(): Promise<void> {
