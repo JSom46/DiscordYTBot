@@ -40,6 +40,16 @@ function makeVideoInfo(formats: VideoFormat[], title = 'Test Video'): VideoInfo 
 	} as unknown as VideoInfo;
 }
 
+function makeOptions(values: { url?: string | null; title?: string | null }) {
+	return {
+		getString: mock.fn((name: string) => {
+			if (name === 'url') return values.url ?? null;
+			if (name === 'title') return values.title ?? null;
+			return null;
+		}),
+	};
+}
+
 describe('play command', () => {
 	beforeEach(() => {
 		voice.createAudioPlayer.mock.resetCalls();
@@ -57,17 +67,24 @@ describe('play command', () => {
 		clearVirtualModules();
 	});
 
-	it('has correct slash command name, description, and required url option', () => {
+	it('has correct slash command name, description, and optional url and title options', () => {
 		assert.equal(playCommand.data.name, 'play');
 		assert.equal(playCommand.data.description, 'Plays a YouTube video audio in your voice channel.');
 
 		const json = playCommand.data.toJSON();
-		assert.equal(json.options?.length, 1);
+		assert.equal(json.options?.length, 2);
+
 		const urlOption = json.options?.[0];
 		assert.equal(urlOption?.name, 'url');
 		assert.equal(urlOption?.description, 'The YouTube video URL to play');
 		assert.equal(urlOption?.type, ApplicationCommandOptionType.String);
-		assert.equal(urlOption?.required, true);
+		assert.ok(!urlOption?.required);
+
+		const titleOption = json.options?.[1];
+		assert.equal(titleOption?.name, 'title');
+		assert.equal(titleOption?.description, 'The YouTube video title to search for');
+		assert.equal(titleOption?.type, ApplicationCommandOptionType.String);
+		assert.ok(!titleOption?.required);
 	});
 
 	describe('isValidYouTubeVideoUrl', () => {
@@ -92,13 +109,82 @@ describe('play command', () => {
 		});
 	});
 
+	it('throws an error when neither url nor title is provided', async () => {
+		const getInfoMock = mock.method(Ytdl.prototype, 'getInfo');
+		const searchMock = mock.method(Ytdl.prototype, 'search');
+		const deferReplyMock = mock.fn(async () => ({}));
+
+		const interaction = {
+			options: makeOptions({}),
+			member: {
+				voice: {
+					channel: {
+						id: 'voice-channel-123',
+						name: 'General',
+						guild: { id: 'guild-456', voiceAdapterCreator: () => ({}) },
+					},
+				},
+			},
+			deferReply: deferReplyMock,
+		} as unknown as ChatInputCommandInteraction;
+
+		await assert.rejects(
+			() => playCommand.execute(interaction),
+			{
+				name: 'Error',
+				message: 'You must provide either url or title of the video.',
+			}
+		);
+
+		assert.equal(getInfoMock.mock.callCount(), 0);
+		assert.equal(searchMock.mock.callCount(), 0);
+		assert.equal(deferReplyMock.mock.callCount(), 0);
+		assert.equal(voice.joinVoiceChannel.mock.callCount(), 0);
+	});
+
+	it('throws an error when both url and title are provided', async () => {
+		const getInfoMock = mock.method(Ytdl.prototype, 'getInfo');
+		const searchMock = mock.method(Ytdl.prototype, 'search');
+		const deferReplyMock = mock.fn(async () => ({}));
+
+		const interaction = {
+			options: makeOptions({
+				url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+				title: 'Never Gonna Give You Up',
+			}),
+			member: {
+				voice: {
+					channel: {
+						id: 'voice-channel-123',
+						name: 'General',
+						guild: { id: 'guild-456', voiceAdapterCreator: () => ({}) },
+					},
+				},
+			},
+			deferReply: deferReplyMock,
+		} as unknown as ChatInputCommandInteraction;
+
+		await assert.rejects(
+			() => playCommand.execute(interaction),
+			{
+				name: 'Error',
+				message: 'You must provide either url or title of the video.',
+			}
+		);
+
+		assert.equal(getInfoMock.mock.callCount(), 0);
+		assert.equal(searchMock.mock.callCount(), 0);
+		assert.equal(deferReplyMock.mock.callCount(), 0);
+		assert.equal(voice.joinVoiceChannel.mock.callCount(), 0);
+	});
+
 	it('throws an error when the provided url is not a valid YouTube video URL', async () => {
 		const getInfoMock = mock.method(Ytdl.prototype, 'getInfo');
 		const deferReplyMock = mock.fn(async () => ({}));
 		const replyMock = mock.fn(async () => ({}));
 
 		const interaction = {
-			options: { getString: mock.fn(() => 'https://example.com/song.mp3') },
+			options: makeOptions({ url: 'https://example.com/song.mp3' }),
 			member: {
 				voice: {
 					channel: {
@@ -130,7 +216,7 @@ describe('play command', () => {
 		const replyMock = mock.fn(async () => ({}));
 
 		const interaction = {
-			options: { getString: mock.fn(() => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ') },
+			options: makeOptions({ url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }),
 			member: { voice: { channel: null } },
 			reply: replyMock,
 		} as unknown as ChatInputCommandInteraction;
@@ -153,7 +239,7 @@ describe('play command', () => {
 		const replyMock = mock.fn(async () => ({}));
 
 		const interaction = {
-			options: { getString: mock.fn(() => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ') },
+			options: makeOptions({ url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }),
 			user: { id: 'user-1' },
 			member: null,
 			guild: null,
@@ -182,7 +268,7 @@ describe('play command', () => {
 		const editReplyMock = mock.fn(async () => ({}));
 
 		const interaction = {
-			options: { getString: mock.fn(() => 'https://www.youtube.com/watch?v=00000000000') },
+			options: makeOptions({ url: 'https://www.youtube.com/watch?v=00000000000' }),
 			member: {
 				voice: {
 					channel: {
@@ -224,7 +310,7 @@ describe('play command', () => {
 		const editReplyMock = mock.fn(async () => ({}));
 
 		const interaction = {
-			options: { getString: mock.fn(() => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ') },
+			options: makeOptions({ url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }),
 			member: {
 				voice: {
 					channel: {
@@ -285,6 +371,93 @@ describe('play command', () => {
 		]);
 	});
 
+	it('searches YouTube by title and streams the first matching video', async () => {
+		const adapterCreator = () => ({ sendPayload: () => true, destroy: () => {} });
+		const opusFormat = makeFormat({ itag: 251, container: 'webm', audioCodec: 'opus', audioBitrate: 160 });
+		const videoInfo = makeVideoInfo([opusFormat], 'Never Gonna Give You Up');
+		const fakeStream = Readable.from([Buffer.from('audio-data')]);
+
+		const searchMock = mock.method(Ytdl.prototype, 'search', async () => [
+			{
+				id: 'dQw4w9WgXcQ',
+				url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+				title: 'Never Gonna Give You Up',
+			},
+		] as unknown as Awaited<ReturnType<Ytdl['search']>>);
+		const getInfoMock = mock.method(Ytdl.prototype, 'getInfo', async () => videoInfo);
+		const downloadMock = mock.method(Ytdl.prototype, 'download', () => fakeStream);
+		const deferReplyMock = mock.fn(async () => ({}));
+		const editReplyMock = mock.fn(async () => ({}));
+
+		const interaction = {
+			options: makeOptions({ title: 'Never Gonna Give You Up' }),
+			member: {
+				voice: {
+					channel: {
+						id: 'voice-channel-title',
+						name: 'General',
+						guild: {
+							id: 'guild-title',
+							voiceAdapterCreator: adapterCreator,
+						},
+					},
+				},
+			},
+			deferReply: deferReplyMock,
+			editReply: editReplyMock,
+		} as unknown as ChatInputCommandInteraction;
+
+		await playCommand.execute(interaction);
+
+		assert.equal(deferReplyMock.mock.callCount(), 1);
+		assert.equal(searchMock.mock.callCount(), 1);
+		assert.deepEqual(searchMock.mock.calls[0]?.arguments, ['Never Gonna Give You Up', { limit: 1 }]);
+		assert.equal(getInfoMock.mock.callCount(), 1);
+		assert.deepEqual(getInfoMock.mock.calls[0]?.arguments, ['https://www.youtube.com/watch?v=dQw4w9WgXcQ']);
+		assert.equal(downloadMock.mock.callCount(), 1);
+		assert.equal(voice.joinVoiceChannel.mock.callCount(), 1);
+		assert.equal(editReplyMock.mock.callCount(), 1);
+		assert.deepEqual(editReplyMock.mock.calls[0]?.arguments, [
+			'Now playing **Never Gonna Give You Up** in General.',
+		]);
+	});
+
+	it('throws an error and does not join voice when searching by title returns no results', async () => {
+		const searchMock = mock.method(Ytdl.prototype, 'search', async () => []);
+		const getInfoMock = mock.method(Ytdl.prototype, 'getInfo');
+		const deferReplyMock = mock.fn(async () => ({}));
+		const editReplyMock = mock.fn(async () => ({}));
+
+		const interaction = {
+			options: makeOptions({ title: 'Nonexistent Song Query' }),
+			member: {
+				voice: {
+					channel: {
+						id: 'voice-channel-empty',
+						name: 'General',
+						guild: { id: 'guild-empty', voiceAdapterCreator: () => ({}) },
+					},
+				},
+			},
+			deferReply: deferReplyMock,
+			editReply: editReplyMock,
+		} as unknown as ChatInputCommandInteraction;
+
+		await assert.rejects(
+			() => playCommand.execute(interaction),
+			{
+				name: 'Error',
+				message: 'Failed to find the video.',
+			}
+		);
+
+		assert.equal(deferReplyMock.mock.callCount(), 1);
+		assert.equal(searchMock.mock.callCount(), 1);
+		assert.equal(getInfoMock.mock.callCount(), 0);
+		assert.equal(voice.joinVoiceChannel.mock.callCount(), 0);
+		assert.equal(editReplyMock.mock.callCount(), 0);
+	});
+
 	it('reuses the AudioPlayer and connection listeners when invoked multiple times in the same voice channel', async () => {
 		const adapterCreator = () => ({ sendPayload: () => true, destroy: () => {} });
 		const format = makeFormat();
@@ -297,7 +470,7 @@ describe('play command', () => {
 
 		const makeInteraction = (url: string) =>
 			({
-				options: { getString: mock.fn(() => url) },
+				options: makeOptions({ url }),
 				member: {
 					voice: {
 						channel: {
@@ -338,7 +511,7 @@ describe('play command', () => {
 
 		const makeInteraction = (channelId: string, channelName: string) =>
 			({
-				options: { getString: mock.fn(() => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ') },
+				options: makeOptions({ url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }),
 				member: {
 					voice: {
 						channel: {
@@ -378,7 +551,7 @@ describe('play command', () => {
 
 		const makeInteraction = () =>
 			({
-				options: { getString: mock.fn(() => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ') },
+				options: makeOptions({ url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }),
 				member: {
 					voice: {
 						channel: {
@@ -420,7 +593,7 @@ describe('play command', () => {
 		mock.method(Ytdl.prototype, 'download', () => Readable.from([Buffer.from('audio-data')]));
 
 		const interaction = {
-			options: { getString: mock.fn(() => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ') },
+			options: makeOptions({ url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }),
 			member: {
 				voice: {
 					channel: {
@@ -471,7 +644,7 @@ describe('play command', () => {
 
 		const makeInteraction = () =>
 			({
-				options: { getString: mock.fn(() => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ') },
+				options: makeOptions({ url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }),
 				member: {
 					voice: {
 						channel: {
@@ -526,7 +699,7 @@ describe('play command', () => {
 		const editReplyMock = mock.fn(async () => ({}));
 
 		const interaction = {
-			options: { getString: mock.fn(() => 'https://youtu.be/dQw4w9WgXcQ') },
+			options: makeOptions({ url: 'https://youtu.be/dQw4w9WgXcQ' }),
 			user: { id: 'user-789' },
 			member: { user: { id: 'user-789' } },
 			guild: {

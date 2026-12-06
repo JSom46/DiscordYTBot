@@ -152,7 +152,11 @@ describe('leave command', () => {
 		mock.method(Ytdl.prototype, 'download', () => Readable.from([Buffer.from('audio-data')]));
 
 		const playInteraction = {
-			options: { getString: mock.fn(() => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ') },
+			options: {
+				getString: mock.fn((name: string) =>
+					name === 'url' ? 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' : null
+				),
+			},
 			member: {
 				voice: {
 					channel: {
