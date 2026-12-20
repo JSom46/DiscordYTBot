@@ -267,8 +267,10 @@ describe('play command', () => {
 	});
 
 	it('replies with a meaningful message and does not join voice when the YouTube video does not exist', async () => {
+		const errorMock = mock.method(console, 'error', () => {});
+		const lookupError = new YtdlError(YtdlErrorCode.NOT_FOUND, 'Video unavailable');
 		mock.method(Ytdl.prototype, 'getInfo', async () => {
-			throw new YtdlError(YtdlErrorCode.NOT_FOUND, 'Video unavailable');
+			throw lookupError;
 		});
 		const downloadMock = mock.method(Ytdl.prototype, 'download');
 		const deferReplyMock = mock.fn(async () => ({}));
@@ -298,6 +300,12 @@ describe('play command', () => {
 		assert.equal(editReplyMock.mock.callCount(), 1);
 		assert.deepEqual(editReplyMock.mock.calls[0]?.arguments, [
 			'Video not found or unavailable.',
+		]);
+		assert.equal(errorMock.mock.callCount(), 1);
+		assert.match(String(errorMock.mock.calls[0]?.arguments[0]), /^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] \[ERROR\]$/);
+		assert.deepEqual(errorMock.mock.calls[0]?.arguments.slice(1), [
+			`YouTube lookup error (${YtdlErrorCode.NOT_FOUND}):`,
+			lookupError,
 		]);
 	});
 
@@ -460,9 +468,10 @@ describe('play command', () => {
 	});
 
 	it('replies with a meaningful message when searching by title throws an error', async () => {
-		mock.method(console, 'error', () => {});
+		const errorMock = mock.method(console, 'error', () => {});
+		const searchError = new Error('Network error');
 		mock.method(Ytdl.prototype, 'search', async () => {
-			throw new Error('Network error');
+			throw searchError;
 		});
 		const deferReplyMock = mock.fn(async () => ({}));
 		const editReplyMock = mock.fn(async () => ({}));
@@ -490,11 +499,19 @@ describe('play command', () => {
 		assert.deepEqual(editReplyMock.mock.calls[0]?.arguments, [
 			'Failed to search for the video.',
 		]);
+		assert.equal(errorMock.mock.callCount(), 1);
+		assert.match(String(errorMock.mock.calls[0]?.arguments[0]), /^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] \[ERROR\]$/);
+		assert.deepEqual(errorMock.mock.calls[0]?.arguments.slice(1), [
+			'Failed to search for video:',
+			searchError,
+		]);
 	});
 
 	it('replies with a specific meaningful message when video is private', async () => {
+		const errorMock = mock.method(console, 'error', () => {});
+		const lookupError = new YtdlError(YtdlErrorCode.PRIVATE, 'Private video');
 		mock.method(Ytdl.prototype, 'getInfo', async () => {
-			throw new YtdlError(YtdlErrorCode.PRIVATE, 'Private video');
+			throw lookupError;
 		});
 		const deferReplyMock = mock.fn(async () => ({}));
 		const editReplyMock = mock.fn(async () => ({}));
@@ -519,6 +536,12 @@ describe('play command', () => {
 		assert.equal(voice.joinVoiceChannel.mock.callCount(), 0);
 		assert.deepEqual(editReplyMock.mock.calls[0]?.arguments, [
 			'This video is private and cannot be played.',
+		]);
+		assert.equal(errorMock.mock.callCount(), 1);
+		assert.match(String(errorMock.mock.calls[0]?.arguments[0]), /^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] \[ERROR\]$/);
+		assert.deepEqual(errorMock.mock.calls[0]?.arguments.slice(1), [
+			`YouTube lookup error (${YtdlErrorCode.PRIVATE}):`,
+			lookupError,
 		]);
 	});
 

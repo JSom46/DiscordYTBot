@@ -13,6 +13,7 @@ import {
 	YtdlErrorCode,
 } from '@distube/ytdl-core';
 import type { ChatInputCommandInteraction, VoiceBasedChannel } from 'discord.js';
+import { logger } from './logger.js';
 
 const ytdl = new Ytdl();
 
@@ -111,10 +112,11 @@ export function validateVideoOptions(interaction: ChatInputCommandInteraction): 
 
 function getLookupFailureMessage(error: unknown): string {
 	if (YtdlError.is(error)) {
+		logger.error(`YouTube lookup error (${error.code}):`, error);
 		return YTDL_ERROR_MESSAGES[error.code] ?? 'An unexpected error has happend. Please try again later';
 	}
 
-	console.error('Failed to search for video:', error);
+	logger.error('Failed to search for video:', error);
 	return 'Failed to search for the video.';
 }
 
