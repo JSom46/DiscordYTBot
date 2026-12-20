@@ -300,7 +300,7 @@ describe('PlayerManager', () => {
 	});
 
 	it('skips broken queued tracks and continues to the next valid track', async () => {
-		mock.method(console, 'error', () => {});
+		const errorMock = mock.method(console, 'error', () => {});
 		const manager = new PlayerManager();
 		const conn = makeConnection() as unknown as import('@discordjs/voice').VoiceConnection;
 		const player = manager.getOrCreatePlayer('guild-err-next', conn) as unknown as MockPlayer;
@@ -324,5 +324,36 @@ describe('PlayerManager', () => {
 		assert.equal(player.play.mock.callCount(), 2);
 		assert.equal(player.play.mock.calls[1]?.arguments[0], res3);
 		assert.deepEqual(manager.getQueue('guild-err-next').map(i => i.title), ['Song 3']);
+		assert.equal(errorMock.mock.callCount(), 1);
+		assert.match(String(errorMock.mock.calls[0]?.arguments[0]), /^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] \[ERROR\]$/);
+		assert.equal(errorMock.mock.calls[0]?.arguments[1], 'Failed to play queued track "Broken Song 2" (guild guild-err-next):');
+		assert.equal((errorMock.mock.calls[0]?.arguments[2] as Error)?.message, 'Stream unavailable');
+	});
+
+	it('logs audio player and voice connection errors with timestamps', () => {
+		const errorMock = mock.method(console, 'error', () => {});
+		const manager = new PlayerManager();
+		const conn = makeConnection();
+		const vcConn = conn as unknown as import('@discordjs/voice').VoiceConnection;
+
+		manager.trackConnection('guild-log-err', vcConn);
+		const player = manager.getOrCreatePlayer('guild-log-err', vcConn) as unknown as MockPlayer;
+
+		const playerErr = new Error('Decoder crashed');
+		const connErr = new Error('Socket closed');
+		player.emit('error', playerErr);
+		conn.emit('error', connErr);
+
+		assert.equal(errorMock.mock.callCount(), 2);
+		assert.match(String(errorMock.mock.calls[0]?.arguments[0]), /^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] \[ERROR\]$/);
+		assert.deepEqual(errorMock.mock.calls[0]?.arguments.slice(1), [
+			'Audio player error (guild guild-log-err):',
+			playerErr,
+		]);
+		assert.match(String(errorMock.mock.calls[1]?.arguments[0]), /^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] \[ERROR\]$/);
+		assert.deepEqual(errorMock.mock.calls[1]?.arguments.slice(1), [
+			'Voice connection error (guild guild-log-err):',
+			connErr,
+		]);
 	});
 });

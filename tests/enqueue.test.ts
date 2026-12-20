@@ -189,8 +189,10 @@ describe('enqueue command', () => {
 	});
 
 	it('replies with a meaningful message and does not join voice when video is not found', async () => {
+		const errorMock = mock.method(console, 'error', () => {});
+		const lookupError = new YtdlError(YtdlErrorCode.NOT_FOUND, 'Video unavailable');
 		mock.method(Ytdl.prototype, 'getInfo', async () => {
-			throw new YtdlError(YtdlErrorCode.NOT_FOUND, 'Video unavailable');
+			throw lookupError;
 		});
 		const interaction = makeVoiceInteraction('guild-enqueue-notfound', {
 			url: 'https://www.youtube.com/watch?v=00000000000',
@@ -203,6 +205,12 @@ describe('enqueue command', () => {
 		assert.equal(interaction.editReply.mock.callCount(), 1);
 		assert.deepEqual(interaction.editReply.mock.calls[0]?.arguments, [
 			'Video not found or unavailable.',
+		]);
+		assert.equal(errorMock.mock.callCount(), 1);
+		assert.match(String(errorMock.mock.calls[0]?.arguments[0]), /^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] \[ERROR\]$/);
+		assert.deepEqual(errorMock.mock.calls[0]?.arguments.slice(1), [
+			`YouTube lookup error (${YtdlErrorCode.NOT_FOUND}):`,
+			lookupError,
 		]);
 	});
 

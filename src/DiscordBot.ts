@@ -3,6 +3,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import type { Command, DiscordCredentials } from './types.js';
+import { logger } from './utils/logger.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,22 +41,22 @@ export default class DiscordBot {
 			file => (file.endsWith('.js') || file.endsWith('.ts')) && !file.endsWith('.d.ts')
 		);
 
-		console.log('loading commands');
+		logger.info('loading commands');
 
 		for (const file of files) {
 			const filePath = path.join(this.commandsPath, file);
 			const { default: command } = (await import(filePath)) as { default?: Command };
 
 			if (command?.data === undefined || command?.execute === undefined) {
-				console.warn(`${file} does not contain valid command`);
+				logger.warn(`${file} does not contain valid command`);
 				continue;
 			}
 
-			console.log(`${file} command loaded successfully`);
+			logger.info(`${file} command loaded successfully`);
 			this.commands.set(command.data.name, command);
 		}
 
-		console.log(`loaded ${this.commands.size} commands successfully`);
+		logger.info(`loaded ${this.commands.size} commands successfully`);
 	}
 
 	private async deployCommands(): Promise<void> {
@@ -67,14 +68,14 @@ export default class DiscordBot {
 
 		const rest = new REST().setToken(this.credentials.token);
 
-		console.log(`refreshing ${commandsData.length} application (/) command(s)`);
+		logger.info(`refreshing ${commandsData.length} application (/) command(s)`);
 
 		const data = (await rest.put(
 			Routes.applicationCommands(this.credentials.appId),
 			{ body: commandsData }
 		)) as unknown[];
 
-		console.log(`reloaded ${data.length} application (/) command(s)`);
+		logger.info(`reloaded ${data.length} application (/) command(s)`);
 	}
 
 	private async handleInteraction(interaction: Interaction): Promise<void> {
@@ -83,21 +84,25 @@ export default class DiscordBot {
 		const command = this.commands.get(interaction.commandName);
 
 		if (!command) {
-			console.error(`No command matching ${interaction.commandName} was found.`);
+			logger.error(`No command matching ${interaction.commandName} was found.`);
 			return;
 		}
 
 		try {
 			await command.execute(interaction);
 		} catch (error) {
-			console.error(error);
+			logger.error(`Error executing command "/${interaction.commandName}":`, error);
 			const errorReply = { content: 'There was an error while executing this command!', ephemeral: true };
-			if (interaction.replied) {
-				await interaction.followUp(errorReply);
-			} else if (interaction.deferred) {
-				await interaction.editReply({ content: errorReply.content });
-			} else {
-				await interaction.reply(errorReply);
+			try {
+				if (interaction.replied) {
+					await interaction.followUp(errorReply);
+				} else if (interaction.deferred) {
+					await interaction.editReply({ content: errorReply.content });
+				} else {
+					await interaction.reply(errorReply);
+				}
+			} catch (replyError) {
+				logger.error(`Failed to send error reply for command "/${interaction.commandName}":`, replyError);
 			}
 		}
 	}

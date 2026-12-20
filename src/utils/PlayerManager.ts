@@ -6,6 +6,7 @@ import {
 	type AudioResource,
 	type VoiceConnection,
 } from '@discordjs/voice';
+import { logger } from './logger.js';
 
 const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -125,7 +126,7 @@ export class PlayerManager {
 				session.player.play(resource);
 				return next;
 			} catch (error) {
-				console.error('Failed to play queued track:', error);
+				logger.error(`Failed to play queued track "${next.title}" (guild ${guildId}):`, error);
 
 				if (this.sessions.get(guildId) !== session || session.playbackToken !== token) {
 					return undefined;
@@ -153,7 +154,7 @@ export class PlayerManager {
 			const player = createAudioPlayer();
 
 			player.on('error', error => {
-				console.error('Audio player error:', error);
+				logger.error(`Audio player error (guild ${guildId}):`, error);
 			});
 
 			player.on(AudioPlayerStatus.Idle, () => {
@@ -185,7 +186,7 @@ export class PlayerManager {
 		this.trackedConnections.add(connection);
 
 		connection.on('error', error => {
-			console.error('Voice connection error:', error);
+			logger.error(`Voice connection error (guild ${guildId}):`, error);
 		});
 
 		connection.on(VoiceConnectionStatus.Destroyed, () => {

@@ -15,6 +15,9 @@ import type { DiscordCredentials } from '../src/types.js';
 
 const { default: DiscordBot } = await import('../src/DiscordBot.js');
 
+const TIMESTAMP_WARN_PATTERN = /^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] \[WARN\]$/;
+const TIMESTAMP_ERROR_PATTERN = /^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] \[ERROR\]$/;
+
 describe('DiscordBot', () => {
 	const credentials: DiscordCredentials = {
 		token: 'bot-secret-token',
@@ -172,9 +175,12 @@ describe('DiscordBot', () => {
 		assert.deepEqual(readdirMock.mock.calls[0]?.arguments, ['/custom/commands/path', { recursive: true }]);
 
 		assert.equal(warnMock.mock.callCount(), 3);
-		assert.deepEqual(warnMock.mock.calls[0]?.arguments, ['missingData.js does not contain valid command']);
-		assert.deepEqual(warnMock.mock.calls[1]?.arguments, ['sub/missingExecute.ts does not contain valid command']);
-		assert.deepEqual(warnMock.mock.calls[2]?.arguments, ['noDefault.js does not contain valid command']);
+		assert.match(String(warnMock.mock.calls[0]?.arguments[0]), TIMESTAMP_WARN_PATTERN);
+		assert.deepEqual(warnMock.mock.calls[0]?.arguments.slice(1), ['missingData.js does not contain valid command']);
+		assert.match(String(warnMock.mock.calls[1]?.arguments[0]), TIMESTAMP_WARN_PATTERN);
+		assert.deepEqual(warnMock.mock.calls[1]?.arguments.slice(1), ['sub/missingExecute.ts does not contain valid command']);
+		assert.match(String(warnMock.mock.calls[2]?.arguments[0]), TIMESTAMP_WARN_PATTERN);
+		assert.deepEqual(warnMock.mock.calls[2]?.arguments.slice(1), ['noDefault.js does not contain valid command']);
 
 		assert.equal(putMock.mock.callCount(), 1);
 		assert.deepEqual(putMock.mock.calls[0]?.arguments, [
@@ -242,7 +248,8 @@ describe('DiscordBot', () => {
 		await registeredHandler(unknownInteraction);
 
 		assert.equal(errorMock.mock.callCount(), 1);
-		assert.deepEqual(errorMock.mock.calls[0]?.arguments, [
+		assert.match(String(errorMock.mock.calls[0]?.arguments[0]), TIMESTAMP_ERROR_PATTERN);
+		assert.deepEqual(errorMock.mock.calls[0]?.arguments.slice(1), [
 			'No command matching nonexistent was found.',
 		]);
 	});
@@ -319,7 +326,9 @@ describe('DiscordBot', () => {
 		await registeredHandler(failingInteraction);
 
 		assert.equal(errorMock.mock.callCount(), 1);
-		const loggedError = errorMock.mock.calls[0]?.arguments[0] as Error;
+		assert.match(String(errorMock.mock.calls[0]?.arguments[0]), TIMESTAMP_ERROR_PATTERN);
+		assert.equal(errorMock.mock.calls[0]?.arguments[1], 'Error executing command "/failing":');
+		const loggedError = errorMock.mock.calls[0]?.arguments[2] as Error;
 		assert.equal(loggedError?.message, 'Database connection failed');
 
 		assert.equal(replyMock.mock.callCount(), 1);
@@ -370,10 +379,57 @@ describe('DiscordBot', () => {
 		await registeredHandler(deferredInteraction);
 
 		assert.equal(errorMock.mock.callCount(), 1);
+		assert.match(String(errorMock.mock.calls[0]?.arguments[0]), TIMESTAMP_ERROR_PATTERN);
+		assert.equal(errorMock.mock.calls[0]?.arguments[1], 'Error executing command "/deferredFailing":');
+		assert.equal((errorMock.mock.calls[0]?.arguments[2] as Error)?.message, 'Video not found');
 		assert.equal(replyMock.mock.callCount(), 0);
 		assert.equal(editReplyMock.mock.callCount(), 1);
 		assert.deepEqual(editReplyMock.mock.calls[0]?.arguments, [
 			{ content: 'There was an error while executing this command!' },
 		]);
+	});
+
+	it('logs both errors with timestamps when sending the error reply also fails', async () => {
+		let registeredHandler: ((interaction: Interaction) => Promise<void>) | undefined;
+		mock.method(Client.prototype, 'on', function (this: Client, event: string, listener: (...args: any[]) => any) {
+			if (event === Events.InteractionCreate) {
+				registeredHandler = listener;
+			}
+			return this;
+		});
+		const errorMock = mock.method(console, 'error', () => {});
+
+		registerVirtualModule(
+			'./commands/replyFailing.ts',
+			'export default { data: { name: "replyFailing" }, execute: async () => { throw new Error("Command boom"); } };'
+		);
+		mock.method(fs, 'readdir', async () => ['replyFailing.ts'] as unknown as Awaited<ReturnType<typeof fs.readdir>>);
+		mock.method(Client.prototype, 'login', async () => 'token');
+		mock.method(REST.prototype, 'setToken', function (this: REST) {
+			return this;
+		});
+		mock.method(REST.prototype, 'put', async () => [{}]);
+
+		const bot = new DiscordBot(credentials);
+		await bot.start();
+		assert.ok(registeredHandler);
+
+		const failingInteraction = {
+			isChatInputCommand: () => true,
+			commandName: 'replyFailing',
+			reply: mock.fn(async () => {
+				throw new Error('Unknown interaction');
+			}),
+		} as unknown as Interaction;
+
+		await registeredHandler(failingInteraction);
+
+		assert.equal(errorMock.mock.callCount(), 2);
+		assert.match(String(errorMock.mock.calls[0]?.arguments[0]), TIMESTAMP_ERROR_PATTERN);
+		assert.equal(errorMock.mock.calls[0]?.arguments[1], 'Error executing command "/replyFailing":');
+		assert.equal((errorMock.mock.calls[0]?.arguments[2] as Error)?.message, 'Command boom');
+		assert.match(String(errorMock.mock.calls[1]?.arguments[0]), TIMESTAMP_ERROR_PATTERN);
+		assert.equal(errorMock.mock.calls[1]?.arguments[1], 'Failed to send error reply for command "/replyFailing":');
+		assert.equal((errorMock.mock.calls[1]?.arguments[2] as Error)?.message, 'Unknown interaction');
 	});
 });
