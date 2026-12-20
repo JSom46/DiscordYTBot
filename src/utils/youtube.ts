@@ -111,7 +111,7 @@ export function validateVideoOptions(interaction: ChatInputCommandInteraction): 
 
 function getLookupFailureMessage(error: unknown): string {
 	if (YtdlError.is(error)) {
-		return YTDL_ERROR_MESSAGES[error.code] ?? 'Failed to find the video.';
+		return YTDL_ERROR_MESSAGES[error.code] ?? 'An unexpected error has happend. Please try again later';
 	}
 
 	console.error('Failed to search for video:', error);
